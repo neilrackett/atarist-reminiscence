@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+	<title>RExtract | Flashback data extractor for the Atari ST</title>
+	<meta name="description" content="RExtract: the data extraction tool for Flashback on the Atari ST (REminiscence)" />
+
+	<meta property="og:type" content="website" />
+	<meta property="og:site_name" content="RExtract" />
+	<meta property="og:title" content="RExtract | Flashback data extractor for the Atari ST" />
+	<meta property="og:description" content="Drop your four Amiga Flashback disk images on the page and get back the DATA, MUSIC and UNPACKED folders the Atari ST port needs. Runs entirely in your browser." />
+	<meta property="og:url" content="https://labs.neilrackett.com/atarist-reminiscence/" />
+	<meta property="og:image" content="https://labs.neilrackett.com/atarist-reminiscence/og-image.jpg" />
+	<meta property="og:image:type" content="image/jpeg" />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta property="og:image:alt" content="Pixel art: Flashback running on an Atari ST, with Conrad holding four floppy disks." />
+
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:site" content="@neilrackett" />
+	<meta name="twitter:creator" content="@neilrackett" />
+	<meta name="twitter:image:alt" content="Pixel art: Flashback running on an Atari ST, with Conrad holding four floppy disks." />
+
+	<link rel="icon" href="favicon.svg" type="image/svg+xml" />
+	<link rel="preconnect" href="https://fonts.googleapis.com" />
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+	<link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@300;400;600;700&display=swap" rel="stylesheet" />
+	<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+	<meta name="theme-color" content="#14181d" media="(prefers-color-scheme: dark)" />
+
+	<script>
+		try {
+			const choice = localStorage.getItem('rextract-theme');
+			if (choice === 'dark' || choice === 'light') {
+				document.documentElement.dataset.theme = choice;
+			}
+		} catch { }
+	</script>
+</head>
+
+<body>
+	<main>
+		<header>
+			<h1>RExtract</h1>
+			<button type="button" id="theme">system</button>
+			<div class="intro">
+				<p class="semibold">
+					Welcome to RExtract, the data extraction tool for
+					<a href="https://neilrackett.com/atarist" target="_blank">Flashback on
+						the Atari ST</a> (REminiscence).
+				</p>
+				<p>
+					Flashback is still copyright Delphine Software, so to play it on your
+					Atari ST you need to copy the files needed from your legally owned
+					original Amiga installation disks and give them ST-friendly 8.3 filenames.
+				</p>
+				<p>
+					Drop your four Amiga disk images below to put all of the files you need
+					into <code>DATA</code>, <code>MUSIC</code> and <code>UNPACKED</code>
+					folders that you can copy next to <code>FLASHBAK.TOS</code> on your
+					ST's hard disk.
+				</p>
+				<p>
+					<code>UNPACKED</code> holds copies of the game's packed files with the
+					unpacking already done, which saves the ST seconds every time it loads
+					a scene or a level, and on a 4MB machine part of the wait each time
+					Conrad first enters a room. It's optional: without it the game
+					unpacks them itself, just more slowly.
+				</p>
+				<p>
+					Music comes as the original Amiga tracks, which an STE or Mega STE
+					plays as they are, and as YM versions converted for any other ST.
+					It plays by default, and you can turn it off under Options on the
+					title menu, or with <code>music=false</code> in <code>RS.CFG</code>.
+				</p>
+				<p>
+					Everything happens in this browser. Your disk images are never uploaded.
+				</p>
+			</div>
+		</header>
+
+		<section id="drop" class="drop" tabindex="0" aria-label="Add disk images">
+			<p class="drop-main">Drop your four disk images here</p>
+			<p class="drop-sub">
+				<button type="button" id="choose" class="link">or click here to add them</button>
+			</p>
+			<p class="drop-format">
+				Disk images must be .ipf, .adf or .adz format
+			</p>
+			<input type="file" id="picker" multiple accept=".ipf,.adf,.adz,.gz" hidden />
+		</section>
+
+		<ul id="slots" class="slots"></ul>
+
+		<div id="messages" class="messages" role="status" aria-live="polite"></div>
+
+		<section class="actions">
+			<button type="button" id="extract" disabled>Extract the data</button>
+			<button type="button" id="save" hidden>Save to a folder&hellip;</button>
+			<button type="button" id="reset" class="link" hidden>Start again</button>
+		</section>
+
+		<footer>
+			<p>
+				IPF decoding is derived from
+				<a href="https://github.com/mamedev/mame/blob/master/src/lib/formats/ipf_dsk.cpp" target="_blank">MAME's ipf_dsk.cpp by Olivier Galibert</a>
+				under <a href="https://opensource.org/license/bsd-3-clause" target="_blank">BSD-3-Clause</a>
+			</p>
+			<p>
+				RExtract is <a href="https://github.com/neilrackett/atarist-reminiscence/tree/main/web" target="_blank">free software</a>
+				by <a href="https://neilrackett.com" target="_blank">Neil Rackett</a>
+				under <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank">GPL-3.0-or-later</a>
+			</p>
+		</footer>
+	</main>
+	<script type="module" src="/src/main.ts"></script>
+</body>
+
+</html>

@@ -17,10 +17,13 @@ on:
     # A prose-only push cannot change the binary, and this repository
     # writes a lot of prose; cutting an -atarist.N for a typo fix would
     # be noise. GitHub still runs the job when a push touches anything
-    # else as well, and workflow_dispatch forces one by hand.
+    # else as well, and workflow_dispatch forces one by hand. The same
+    # goes for web/, RExtract's page, which web.yml deploys on its own.
     paths-ignore:
       - '**.md'
       - 'CHANGES.txt'
+      - 'web/**'
+      - '.github/workflows/web.yml'
   workflow_dispatch:
 
 permissions:

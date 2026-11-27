@@ -6,6 +6,12 @@ This repository is REminiscence (Gregory Montoir's Flashback engine,
 anyone changing the port: how to build it, the rules the machine sets,
 how a change is shown to be right, and what is known about where the
 time goes. For playing it, see `README.md`; for the tools, `tools/README.md`.
+`web/` is RExtract, the page that turns a player's Amiga disks into
+`DATA\`, `MUSIC\` and `UNPACKED\` (TypeScript and Vite, GPL-3.0-or-later,
+its own `web/README.md`), published as this repository's GitHub Pages
+site, `labs.neilrackett.com/atarist-reminiscence/`. It was the
+`web-rextract` repository until November 2026, whose address redirects
+there.
 
 ## Finding your way
 
@@ -49,7 +55,8 @@ are in `src/intern.h`.
 
 - **Game data** comes from the player's own Amiga disks and never goes in
   git. `tools/extract-data.sh disks/*.ipf` (see `tools/README.md`) or
-  RExtract (`labs.neilrackett.com/web-rextract`) fill `dist/DATA\`;
+  RExtract (`web/`, `labs.neilrackett.com/atarist-reminiscence`) fill
+  `dist/DATA\`;
   `tools/make-music.sh` makes `dist/MUSIC\` and
   `tools/make-unpacked.py` `dist/UNPACKED\`. Neil's ADFs are in
   `tools/adf/`.
@@ -278,10 +285,13 @@ polygon's record came to 4.3K cycles by the profile, and doing that work
 in one pass instead gained 0.1%.
 
 **UNPACKED\\** is written by `tools/make-unpacked.py` and by RExtract
-(`web-rextract`, `src/core/unpacked.ts`); the two must agree byte for
-byte. RExtract's tests compare them over the real disks with
-`REXTRACT_FIXTURES` (see its README). Do not run RExtract's
-`pnpm run build`, or touch a dev server on port 5173: those are Neil's.
+(`web/src/core/unpacked.ts`); the two must agree byte for byte, and a
+change to one goes in the same commit as the other. RExtract's tests
+compare them over the real disks with `REXTRACT_FIXTURES` (see
+`web/README.md`; `tools/adf/` holds the disks under the names they
+want). In `web/`, `pnpm run typecheck` and `pnpm test` are safe; do not
+run `pnpm run build` there, or touch a dev server on port 5173: those
+are Neil's.
 
 **Traps that have each cost time:**
 
@@ -310,9 +320,15 @@ byte. RExtract's tests compare them over the real disks with
 - **Anything that lands on `main` is a release**: `release.yml` builds
   it, tags the next `v0.5.6-atarist.N`, moves the `latest` tag and
   replaces the files on the `latest` release (pushes touching only
-  Markdown or `CHANGES.txt` are skipped). So work happens on a branch,
-  and reaches `main` only after Neil's hardware test. `pr.yml` only
-  builds.
+  Markdown, `CHANGES.txt` or `web/` are skipped). So work happens on a
+  branch, and reaches `main` only after Neil's hardware test. `pr.yml`
+  only builds.
+- **`web/` deploys on its own**: a push to `main` that touches it runs
+  `web.yml`, which typechecks, tests and builds RExtract and deploys it
+  to Pages, and tags nothing. A change to the page alone needs no
+  hardware test, but goes through a branch and Neil's review like the
+  rest; `web.yml` checks a pull request that touches `web/`, and
+  `pr.yml` skips one that touches nothing else.
 - `CHANGES.txt` lists the changes to the shared engine that every build
   gets; Atari-only work is not listed there.
 - Some things are left out of the player's docs on purpose: the hidden

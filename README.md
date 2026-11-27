@@ -29,7 +29,7 @@ So, just three decades after the original was released...
 ## Installing
 
 1. Copy `FLASHBAK.TOS` and `RS.CFG` to your ST's hard disk, plus `FBACK030.TOS` if you have a TT or Falcon.
-2. Extract the data files from your Amiga installation disks using the [RExtract online tool](https://labs.neilrackett.com/web-rextract/).
+2. Extract the data files from your Amiga installation disks using the [RExtract online tool](https://labs.neilrackett.com/atarist-reminiscence/).
 3. Copy the `DATA`, `MUSIC` and `UNPACKED` folders into the same folder as `FLASHBAK.TOS`.
 4. Run `FLASHBAK.TOS`.
 
@@ -95,7 +95,7 @@ height the overscan modes give. The overscan modes themselves always run at
 files needed from your legally owned original Amiga installation disks.**
 
 The easiest way to extract the data files from your Amiga installation disks
-in the correct format is to use the [RExtract online tool](https://labs.neilrackett.com/web-rextract/).
+in the correct format is to use the [RExtract online tool](https://labs.neilrackett.com/atarist-reminiscence/).
 
 To extract them by hand instead, see
 [Extracting the files manually](docs/extracting-files.md).
@@ -124,7 +124,7 @@ sound. Every other ST plays YM2149 versions of them, converted
 offline: a chip cover rather than the original, since three square
 waves keep the notes but not the instruments.
 
-The [RExtract online tool](https://labs.neilrackett.com/web-rextract/)
+The [RExtract online tool](https://labs.neilrackett.com/atarist-reminiscence/)
 puts both in the `MUSIC` folder. By hand, `tools/extract-data.sh` (see
 [Extracting the files manually](docs/extracting-files.md)) puts the
 modules in `tmp/music`, and `tools/make-music.sh` with no arguments
@@ -229,6 +229,10 @@ Atari ST port related code is copyright (C) 2026 Neil Rackett
 
 [STDL](https://github.com/neilrackett/atarist-stdl), the display and audio
 library underneath, is a separate project under LGPL-2.1-or-later.
+
+RExtract, the data extractor in [web/](web/), is free software under
+GPL-3.0-or-later (see [web/LICENSE](web/LICENSE)); the rest of this
+repository's terms do not apply to it.
 
 Flashback and its data files are copyright Delphine Software; no game data
 is distributed here.

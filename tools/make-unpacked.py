@@ -8,7 +8,7 @@ most of what an 8MHz ST waits for: 3.6s for Conrad's sprites, 1.2s
 before the intro, 2.3s at the start of level 1. This writes each packed
 file's contents out unpacked into UNPACKED/ beside DATA/, where the ST
 build reads them straight into place and falls back to DATA/ for
-anything missing. RExtract (web-rextract) writes the same folder; the
+anything missing. RExtract (web/) writes the same folder; the
 two must agree byte for byte.
 
 What is unpacked when a scene, the title or a level is loaded:

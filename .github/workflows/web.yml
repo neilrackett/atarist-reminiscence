@@ -1,0 +1,97 @@
+name: Web
+
+# RExtract, the page in web/ that turns a player's Amiga disks into the
+# DATA, MUSIC and UNPACKED folders, published as this repository's
+# GitHub Pages site: labs.neilrackett.com/atarist-reminiscence/. It was
+# the web-rextract repository's site until November 2026, and that
+# address now redirects here.
+#
+# A push to main that touches web/ deploys it. That is not a release of
+# the game: release.yml and pr.yml ignore web/, and this tags nothing.
+# A pull request that touches web/ gets the same typecheck, tests and
+# build, and deploys nothing.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'web/**'
+      - '.github/workflows/web.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'web/**'
+      - '.github/workflows/web.yml'
+  workflow_dispatch:
+
+# The build runs a contributor's code on a pull request, so it reads and
+# nothing more; only the deploy job, which runs on main alone, can write
+# to Pages.
+permissions:
+  contents: read
+
+# One deploy at a time, newest commit wins; a pull request's runs only
+# cancel each other.
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      # No submodules: the page needs nothing from STDL.
+      - uses: actions/checkout@v7
+
+      # Before setup-node, so that its pnpm cache has a pnpm to find.
+      # The pnpm version is web/package.json's packageManager, and the
+      # action reads the repository root's unless told otherwise.
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      # The tests that need disk images skip themselves when there are
+      # none, and there are none here: no game data goes near a runner.
+      - run: pnpm test
+      # vite.config.ts builds for /atarist-reminiscence/, this site's path.
+      - run: pnpm run build
+
+      - name: Hand the page to Pages
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+
+  deploy:
+    # The push filter already means main; this is what stops a pull
+    # request, or a manual dispatch from another branch, deploying.
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    # The Pages site must exist before the first deploy, and this job's
+    # token cannot create it ("Resource not accessible by integration",
+    # as web-rextract found): it was made once through the API, with
+    #   gh api -X POST repos/neilrackett/atarist-reminiscence/pages \
+    #     -f build_type=workflow
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

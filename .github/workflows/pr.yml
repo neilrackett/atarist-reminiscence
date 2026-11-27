@@ -10,6 +10,12 @@ on:
   pull_request:
     branches:
       - main
+    # RExtract's page cannot change the binary; web.yml checks a pull
+    # request that touches it. One that touches anything else as well
+    # still builds here.
+    paths-ignore:
+      - 'web/**'
+      - '.github/workflows/web.yml'
   workflow_dispatch:
 
 # Read-only: this workflow runs code from a contributor's branch, so it
