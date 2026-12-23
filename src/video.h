@@ -106,13 +106,13 @@ struct Video {
 	void ST_roomDrawn();
 #endif
 #ifdef ATARIST_030
-	// The front layer put back to the room before a gameplay frame draws:
-	// only where the last frames drew, unless something else has had the
-	// screen since (see restoreFront).
+	// What a gameplay frame may start from (displaylist_030.cpp): the
+	// front layer as its last one left it, unless something else has had
+	// the screen since.
 	uint32_t _updates;          // updateScreen calls, all of them
 	uint32_t _playUpdates;      // ... as they stood after the last gameplay frame
-	bool _restoreAll;           // a full refresh since: the whole layer comes back
-	void restoreFront();
+	bool _restoreAll;           // a full refresh since
+	void restoreBlocks(const uint32_t *blk);
 	// Upstream's count a block (2 when drawn on, down one a push) as two
 	// bits a block, a band's 32 blocks a long: the push and the restore
 	// each read 28 longs where they went through 896 bytes, 4.7% of a

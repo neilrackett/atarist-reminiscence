@@ -109,7 +109,7 @@ $(TARGET): $(OBJS) $(STDL_LIB) | dist
 # Falcon and some TTs lack, and their mintlib will not start without
 # one.
 SRCS_030 = $(filter-out systemstub_stdl.cpp st_palette.cpp video_st.cpp spritecache_st.cpp displaylist_st.cpp palette_st.cpp,$(SRCS)) \
-	systemstub_030.cpp
+	systemstub_030.cpp displaylist_030.cpp
 OBJS_030 = $(SRCS_030:%.cpp=build030/%.o)
 TARGET_030 = dist/FBACK030.TOS
 CXXFLAGS_030 = $(CXXFLAGS) -DATARIST_030 -m68020-60 -msoft-float

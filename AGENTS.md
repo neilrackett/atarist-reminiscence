@@ -32,6 +32,7 @@ Most of `src/` is upstream's engine, changed in place under
 | `pagetrack.cpp`, `.h` | cutscene page tracking for both builds: the band of rows a scene draws in, and a box per page around what differs from the background, so copies and pushes move only that; the 030 build's page copies |
 | `spritecache_st.cpp` | gameplay sprites baked to planar once and kept in a RAM-sized ring |
 | `displaylist_st.cpp`, `.h` | a frame's draws written down, compared with the last frame's, only what changed redrawn |
+| `displaylist_030.cpp`, `.h` | the same for the 030 build, and the frames it decoded, kept |
 | `palette_st.cpp` | custom palettes (`PALETTE\`, `palette_custom=true`) |
 | `ym_sfx_st.cpp` | sound effects on the YM for an ST with no DMA sound |
 | `st_stubs.cpp` | empty stand-ins for the engine's other platforms, so their code is not linked |
@@ -419,7 +420,6 @@ restoring blocks about 5.5%.
 - **gcc 13.3 -O2, tried:** 2.1% faster on a plain ST, no faster on the
   030 build, 57K more library code. Not adopted.
 
-Each of these was measured and left for later:
 **STDL's player, staged colours** (December 2026, after that round; both
 change what is heard and seen, not the pixels: every replay and every
 bench cutscene drew what the references draw):
@@ -452,6 +452,7 @@ bench cutscene drew what the references draw):
   `copyRectPlanar` are one. A recording of a level's start, frame by
   frame, had no picture in another's colours. It costs 0.1% (a VBL slot).
 
+Each of these was measured and left for later:
 
 1. **Game logic, about 17% of a Death Tower frame in two functions**:
    `pge_process` 12% (with `pge_execute`, `pge_setupAnim` and
@@ -857,8 +858,9 @@ the ST quantises them to 16.
   stub had done at start-up ("Planes:" in `RS.LOG`, gone with it).
 - **Only what was drawn on goes back each frame.** Upstream copies the
   whole background layer over the front one before every gameplay frame,
-  57K each way; this build puts back only the blocks with a dirty count
-  (`Video::restoreFront`). The whole layer still comes back after a full
+  57K each way; this build puts back only the blocks that change
+  (`Video::restoreBlocks`; since December 2026 the display list says
+  which, "The display list" below). The whole layer still comes back after a full
   refresh, or after anything but the game loop has updated the screen (a
   cutscene, a menu, the inventory). The replays' frame hashes are the
   front layer's, and all ten matched before and after. Its rows are
@@ -1034,7 +1036,7 @@ with its own conversion on STDL's screen, in Hatari as above):
     add-on (STDL `6274603`), and play's boxes merged (above);
   - a palette entry a call to the renderer: sent once a frame (above);
   - mintlib's `memmove` and `memset`, which move with the add-on's
-    size, against `restoreFront`'s and `fillArea`'s loops in the
+    size, against `restoreBlocks`'s and `fillArea`'s loops in the
     instruction cache: those loops copy and fill inline now (above).
 - **Tried and dropped:** the assembler for boxes narrower than 4 groups
   too, while its loops were 428 bytes (the conversion 5.67ms a frame to
@@ -1175,9 +1177,40 @@ replays, ms of work a frame, and their 31 room changes):
 - **The experimental build** gained most: l1r26 and l3start, cropped,
   took 51.97 and 62.60ms a frame on a Mega STE and take 37.82 and
   49.83.
-- **Left:** a display list, as the ST build has, would skip the sprites
-  that have not moved: a guess of 8-10% of a Falcon's frame. What
-  v1.42.2 costs a present (0.2ms a frame) was not looked into.
+- **Left:** what v1.42.2 costs a present (0.2ms a frame) was not looked
+  into.
+
+**The display list** (December 2026, `displaylist_030.cpp`; Hatari as
+above, the ten replays, ms of work a frame):
+
+| | TT | Falcon on VGA | Mega STE, experimental, l1r26 / l3start |
+|---|---|---|---|
+| The end of the round | 8.01 | 15.72 | 37.82 / 49.83 |
+| The display list | 6.20 | 12.03 | 31.95 / 41.32 |
+
+- A frame's draws, characters, object pieces, the icon and the glyphs of
+  a text, are written down as they are asked for (`ST_drawFrame`,
+  `ST_listGlyph`) and compared with the last frame's, four longs an
+  entry. The blocks of the ones without a twin, old and new, are put
+  back from the room; what overlaps those is drawn again with them; the
+  rest of the front layer stays as it is, and only those blocks are
+  pushed. Upstream draws every sprite again every frame, and this build
+  restored and pushed under all of them.
+- **Level 4's start gained most** (21.60ms to 8.84 on a Falcon), and not
+  from the list alone: the screen shakes there, which made every frame a
+  full refresh, though no Atari stub moves the picture for a shake.
+- The whole frame is drawn where the list cannot be trusted: a new room,
+  anything but the game loop having had the screen, a bank's bytes
+  replaced in mid-frame (`ST_listFlush`), more than 160 draws.
+- `ab=16` turns it off, as it does the ST build's: a reference for the
+  pictures, not for the time, as every frame is then drawn and pushed
+  whole (l1r26 on a Falcon 43.4ms against 10.7). BSS is 10K more.
+- **Correctness:** every page and its colours as before the list, at
+  every flip: ten replays on a TT, three on a Falcon on VGA and on RGB,
+  four on a TT with 2MB of ST-RAM and 4MB of TT-RAM, the title's 65
+  flips on a TT and a Falcon, and every frame of four cutscenes on both.
+  Broken on purpose: without the search for what overlaps, 3 of l1r26's
+  638 frames were wrong, and with one old entry's blocks forgotten, 402.
 
 **Testing it:**
 - Run Hatari's TT with `--mmu off`. With the MMU and the data cache

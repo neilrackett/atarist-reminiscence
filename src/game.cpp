@@ -41,163 +41,7 @@ static void setKeymask(PlayerInput &pi, int keymask) {
 #include "st_palette.h"
 #endif
 #ifdef ATARIST_030
-
-// The 030 build keeps the last frames it decoded to chunky, where
-// upstream decodes a character's frame and every object piece again
-// each time it draws one: with video.cpp's table decoders that was
-// still 3.2ms of a Falcon's 26ms frame in play, as a walk cycle is a
-// dozen frames, and on a 68000 (make experimental) 8ms of a Mega STE's
-// 59ms frame. A frame is named as the ST build's bakes name theirs, by
-// its bytes' address and the epochs that move when those bytes are
-// replaced (Resource::_stBankEpoch, _stMonsterEpoch). 162K from the
-// heap, taken before any level's data so that it never sits between
-// one level's and the next; without it, every frame is decoded into
-// the scratch buffer as before. The inventory's icon is drawn every
-// frame too, and decoding it was 0.7ms of a Falcon's 19.
-//
-// With a frame goes the box its pixels are in: only that is drawn,
-// marked and so restored and pushed (with the icon, 14% of a frame).
-namespace {
-// a character's frame is at most 32 by 127 and an object's piece 32 by
-// 32, so each fits its slot
-enum { kCfSpmN = 24, kCfSpmShift = 12, kCfSpcN = 64, kCfSpcShift = 10 };
-struct CfEntry {
-	const uint8_t *src;
-	uint32_t epoch;
-	uint16_t w, h;
-	const uint8_t *pixels;
-	uint8_t x0, y0, x1, y1;     // the box, in fours across; x1 and y1 are past it
-};
-CfEntry g_cfSpm[kCfSpmN], g_cfSpc[kCfSpcN];
-uint8_t *g_cfMem;
-uint8_t g_cfNextSpm, g_cfNextSpc;
-}
-
-static void stChunkyFramesInit() {
-	if (!(g_options.ab & kAb030NoKeptFrames)) {
-		g_cfMem = (uint8_t *)malloc((kCfSpmN << kCfSpmShift) + (kCfSpcN << kCfSpcShift));
-	}
-}
-
-static void stChunkyBox(CfEntry *e) {
-	const uint32_t *p = (const uint32_t *)e->pixels;
-	const int n = e->w >> 2;
-	uint32_t cols[8] = { 0 };
-	e->x0 = e->x1 = e->y0 = e->y1 = 0;
-	for (int y = 0; y < e->h; ++y) {
-		uint32_t row = 0;
-		for (int i = 0; i < n; ++i) {
-			const uint32_t v = *p++;
-			cols[i] |= v;
-			row |= v;
-		}
-		if (row != 0) {
-			if (e->y1 == 0) {
-				e->y0 = (uint8_t)y;
-			}
-			e->y1 = (uint8_t)(y + 1);
-		}
-	}
-	if (e->y1 != 0) {
-		int a = 0, b = n;
-		while (cols[a] == 0) {
-			++a;
-		}
-		while (cols[b - 1] == 0) {
-			--b;
-		}
-		e->x0 = (uint8_t)(a << 2);
-		e->x1 = (uint8_t)(b << 2);
-	}
-}
-
-// a character's frame, an object's piece or an icon (kSprKind*), w by h,
-// decoded: from the frames kept, or decoded now
-static const CfEntry *stChunkyFrame(Game *g, int kind, const uint8_t *src, int w, int h) {
-	static CfEntry one;
-	const bool spm = kind == kSprKindSPM;
-	CfEntry *e = &one;
-	uint8_t *dst = g->_res._scratchBuffer;
-	if (g_cfMem) {
-		e = spm ? g_cfSpm : g_cfSpc;
-		// Conrad's frames never move, so only a monster's need their epoch
-		const uint32_t epoch = !spm ? g->_res._stBankEpoch : g->_res.ST_inPerso(src) ? 0 : g->_res._stMonsterEpoch;
-		for (int i = spm ? kCfSpmN : kCfSpcN; --i >= 0; ++e) {
-			if (e->src == src && e->epoch == epoch && e->w == w && e->h == h) {
-				return e;
-			}
-		}
-		if (spm) {
-			e = &g_cfSpm[g_cfNextSpm];
-			dst = g_cfMem + (g_cfNextSpm << kCfSpmShift);
-			g_cfNextSpm = (uint8_t)((g_cfNextSpm + 1) % kCfSpmN);
-		} else {
-			e = &g_cfSpc[g_cfNextSpc];
-			dst = g_cfMem + (kCfSpmN << kCfSpmShift) + (g_cfNextSpc << kCfSpcShift);
-			g_cfNextSpc = (uint8_t)((g_cfNextSpc + 1) % kCfSpcN);
-		}
-		e->epoch = epoch;
-	}
-	e->src = src;
-	e->w = (uint16_t)w;
-	e->h = (uint16_t)h;
-	e->pixels = dst;
-	switch (kind) {
-	case kSprKindSPM:
-		g->_vid.AMIGA_decodeSpm(src, dst);
-		break;
-	case kSprKindSPC:
-		g->_vid.AMIGA_decodeSpc(src, w, h, dst);
-		break;
-	default:
-		g->decodeIconAmiga((uint8_t)((uintptr_t)src - 1), dst);
-		break;
-	}
-	stChunkyBox(e);
-	return e;
-}
-
-// upstream's drawObjectFrame, drawCharacter and drawIcon from the
-// clipping on: the frame at x, y, mirrored or not, over the scenery's
-// front or, with prio, behind it
-static void stDrawFrame(Video &vid, const CfEntry *e, int x, int y, bool mirror, bool prio, uint8_t colMask) {
-	int w = e->x1 - e->x0, h = e->y1 - e->y0;
-	const uint8_t *src = e->pixels + e->y0 * e->w + (mirror ? e->x1 - 1 : e->x0);
-	x += mirror ? e->w - e->x1 : e->x0;
-	y += e->y0;
-	if (x < 0) {
-		src -= mirror ? -x : x;
-		w += x;
-		x = 0;
-	}
-	if (y < 0) {
-		src -= y * e->w;
-		h += y;
-		y = 0;
-	}
-	if (w > Video::GAMESCREEN_W - x) {
-		w = Video::GAMESCREEN_W - x;
-	}
-	if (h > Video::GAMESCREEN_H - y) {
-		h = Video::GAMESCREEN_H - y;
-	}
-	if (w <= 0 || h <= 0) {
-		return;
-	}
-	uint8_t *dst = vid._frontLayer + y * Video::GAMESCREEN_W + x;
-	if (prio) {
-		if (mirror) {
-			vid.drawSpriteSub4(src, dst, e->w, h, w, colMask);
-		} else {
-			vid.drawSpriteSub3(src, dst, e->w, h, w, colMask);
-		}
-	} else if (mirror) {
-		vid.drawSpriteSub2(src, dst, e->w, h, w, colMask);
-	} else {
-		vid.drawSpriteSub1(src, dst, e->w, h, w, colMask);
-	}
-	vid.markBlockAsDirty(x, y, w, h, vid._layerScale);
-}
+#include "displaylist_030.h"
 #endif
 
 #ifdef ST_PLANAR
@@ -657,7 +501,7 @@ void Game::run() {
 	_res.init();
 	_res.load_TEXT();
 #ifdef ATARIST_030
-	stChunkyFramesInit();
+	ST_framesInit(this);
 #endif
 #ifdef ST_PLANAR
 	ST_sprSetDecoder(stDecode, this, _res._scratchBuffer, Resource::kScratchBufferSize);
@@ -1506,13 +1350,15 @@ void Game::mainLoop() {
 #ifdef ST_PLANAR
 	_vid.ST_frameBegin();
 #elif defined(ATARIST_030)
-	_vid.restoreFront();
+	ST_listBegin();
 #else
 	memcpy(_vid._frontLayer, _vid._backLayer, _vid._layerSize);
 #endif
 	if (!stepLogic()) {
 #ifdef ST_PLANAR
 		_vid.ST_frameAbort();
+#elif defined(ATARIST_030)
+		ST_listAbort();
 #endif
 		return;
 	}
@@ -1542,6 +1388,8 @@ void Game::mainLoop() {
 	}
 #ifdef ST_PLANAR
 	_vid.ST_frameEnd();
+#elif defined(ATARIST_030)
+	ST_listEnd();
 #endif
 #ifdef ATARIST
 	if (_stReplaying && g_options.replay_hash) {
@@ -1553,7 +1401,7 @@ void Game::mainLoop() {
 #endif
 	_vid.updateScreen();
 #ifdef ATARIST_030
-	_vid._playUpdates = _vid._updates;
+	ST_listPushed();
 	if (_stReplaying) {
 		g_repPushMs += _stub->getTimeStamp() - pushT0;
 		if (g_options.replay_hash) {
@@ -2885,8 +2733,8 @@ void Game::drawAnimBuffer(uint8_t stateNum, AnimBufferState *state) {
 #ifdef ST_PLANAR
 						ST_drawCharacterBaked(state->dataPtr, state->x, state->y, state->h, state->w, pge->flags);
 #elif defined(ATARIST_030)
-						stDrawFrame(_vid, stChunkyFrame(this, kSprKindSPM, state->dataPtr, state->w, state->h), state->x, state->y,
-						            (pge->flags & 2) != 0, true, ((pge->flags & 0x60) == 0x60) ? 0x50 : 0x40);
+						ST_drawFrame(kSprKindSPM, state->dataPtr, state->w, state->h, state->x, state->y,
+						             (pge->flags & 2) != 0, true, ((pge->flags & 0x60) == 0x60) ? 0x50 : 0x40);
 #else
 						_vid.AMIGA_decodeSpm(state->dataPtr, _res._scratchBuffer);
 						drawCharacter(_res._scratchBuffer, state->x, state->y, state->h, state->w, pge->flags);
@@ -3015,8 +2863,8 @@ void Game::drawObjectFrame(const uint8_t *bankDataPtr, const uint8_t *dataPtr, i
 	           sprite_w, sprite_h, sprite_x, sprite_y, (flags & 0x60) >> 1, stFlags, false);
 	stMarkClipped(_vid, sprite_x, sprite_y, sprite_w, sprite_h);
 #elif defined(ATARIST_030)
-	stDrawFrame(_vid, stChunkyFrame(this, kSprKindSPC, src, sprite_w, sprite_h), sprite_x, sprite_y,
-	            (sprite_flags & 0x10) != 0, !_eraseBackground, (flags & 0x60) >> 1);
+	ST_drawFrame(kSprKindSPC, src, sprite_w, sprite_h, sprite_x, sprite_y,
+	             (sprite_flags & 0x10) != 0, !_eraseBackground, (flags & 0x60) >> 1);
 #else
 	switch (_res._type) {
 	case kResourceTypeAmiga:
@@ -3679,7 +3527,7 @@ void Game::drawIcon(uint8_t iconNum, int16_t x, int16_t y, uint8_t colMask, uint
 		_vid.markBlockAsDirty(x, y, 16, 16, _vid._layerScale);
 	}
 #elif defined(ATARIST_030)
-	stDrawFrame(_vid, stChunkyFrame(this, kSprKindIcon, (const uint8_t *)(uintptr_t)(iconNum + 1), 16, 16), x, y, false, false, colMask << 4);
+	ST_drawFrame(kSprKindIcon, (const uint8_t *)(uintptr_t)(iconNum + 1), 16, 16, x, y, false, false, colMask << 4);
 #else
 	uint8_t buf[16 * 16];
 	switch (_res._type) {

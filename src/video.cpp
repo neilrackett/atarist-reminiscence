@@ -17,6 +17,7 @@
 #endif
 #include "video_st.h"
 #ifdef ATARIST_030
+#include "displaylist_030.h"
 #include "pagetrack.h"
 #endif
 
@@ -369,6 +370,10 @@ void Video::markBlockAsDirty(int16_t x, int16_t y, uint16_t w, uint16_t h, int s
 	if (_dlOn && ST_dlRecording(_frontLayer)) {
 		return;                      // the display list knows what it drew
 	}
+#elif defined(ATARIST_030)
+	if (ST_listing()) {
+		return;                      // the same
+	}
 #endif
 	// 16-bit operands keep these as muls.w: a plain int product is a
 	// __mulsi3 call, and this runs once per sprite piece, glyph and icon
@@ -509,7 +514,6 @@ void Video::updateScreen() {
 	} else {
 		const int rows = kBlockRows;
 		uint32_t band[kBlockRows];
-		int count = 0;
 		for (int j = 0; j < rows; ++j) {
 			band[j] = _blkTwo[j] | _blkOne[j];
 			_blkOne[j] = _blkTwo[j];
@@ -528,13 +532,13 @@ void Video::updateScreen() {
 			uint32_t k = m;
 			for (int i = 0, n; nextRun32(k, &i, &n); i += n) {
 				VIDEO_BLIT(i * SCREENBLOCK_W, j * SCREENBLOCK_H, n * SCREENBLOCK_W, (j2 - j) * SCREENBLOCK_H);
-				++count;
 			}
 			j = j2;
 		}
-		if (count != 0) {
-			_stub->updateScreen(_shakeOffset);
-		}
+		// With the display list a still frame pushes nothing, and a
+		// present of nothing is only the colours that changed: they
+		// must still reach the hardware
+		_stub->updateScreen(_shakeOffset);
 	}
 #else
 	} else {
@@ -569,12 +573,12 @@ void Video::updateScreen() {
 #undef VIDEO_BLIT
 	if (_shakeOffset != 0) {
 		_shakeOffset = 0;
-#ifndef ST_PLANAR
+#ifndef ATARIST
 		// the page was drawn offset; put it back
 		_fullRefresh = true;
 #endif
-		// The ST stub ignores the offset, so there is nothing to put
-		// back - and a full refresh there is a VBL wait plus a whole-
+		// The Atari stubs ignore the offset, so there is nothing to put
+		// back - and on an ST a full refresh is a VBL wait plus a whole-
 		// layer restore and copy, some 40ms on every frame a script
 		// shakes the screen.
 	}
@@ -611,22 +615,10 @@ void Video::fullRefresh() {
 }
 
 #ifdef ATARIST_030
-// Upstream copies the whole background layer over the front one before
-// every gameplay frame: 57K read and 57K written, on machines whose
-// frame time goes on memory (a Falcon at 32MHz took exactly as long as
-// at 16). The blocks with a count are the ones drawn on since they were
-// last put back, so only those are. Anything that drew on the front
-// layer otherwise - a cutscene, a menu, the inventory, a story text -
-// put up screens of its own or asked for a full refresh, and then the
-// whole layer comes back as before.
-void Video::restoreFront() {
-	if (_restoreAll || _updates != _playUpdates) {
-		memcpy(_frontLayer, _backLayer, _layerSize);
-		_restoreAll = false;
-		return;
-	}
+// the room back in the front layer, in the blocks of blk
+void Video::restoreBlocks(const uint32_t *blk) {
 	for (int j = 0; j < kBlockRows; ++j) {
-		uint32_t k = _blkTwo[j] | _blkOne[j];
+		uint32_t k = blk[j];
 		for (int i = 0, n; nextRun32(k, &i, &n); i += n) {
 			// a few longs a row, here: a call to memcpy a row was most
 			// of a run's cost, 160 a frame, and where the library's
@@ -2657,6 +2649,11 @@ void Video::DOS_drawChar(uint8_t c, int16_t y, int16_t x, bool forceDefaultFont)
 
 void Video::AMIGA_drawStringChar(uint8_t *dst, int pitch, int x, int y, const uint8_t *src, uint8_t color, uint8_t chr) {
 	assert(chr >= 32);
+#ifdef ATARIST_030
+	if (dst == _frontLayer && ST_listGlyph(src, color, chr, x, y)) {
+		return;
+	}
+#endif
 #ifdef ST_PLANAR
 	// AMIGA_decodeIcn walks the icon list from the start and then
 	// unpacks a whole 16x16 cell one bit at a time, which costs 5ms
