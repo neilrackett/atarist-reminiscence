@@ -41,44 +41,32 @@ typedef char DlEntrySizeCheck[(sizeof(DlEntry) == 32) ? 1 : -1];
 
 extern DlEntry *g_dlNext;       // where the frame's next entry goes
 extern DlEntry *g_dlEnd;
-extern bool g_dlTokOpen;        // the palette tokens are fixed for the frame's draws
 
 // the list is full: what it holds is drawn now, and nothing more is
-// written this frame (ST_dlFlushNow); 0
-DlEntry *ST_dlFull();
+// written this frame (ST_dlFlushNow) - whoever asked draws it directly
+void ST_dlFull();
 
-// A new entry for something drawn over [x, x+w) x [y, y+h), clipped to
-// the layer: 0 when none of it is on the layer, or when there is no
-// room left - then the list is drawn there and then, and g_stDlRec is
-// false: whoever asked draws it directly.
-static inline __attribute__((always_inline)) DlEntry *dlNewEntry(int x, int y, int w, int h) {
-	int x1 = x + w, y1 = y + h;
-	int cx = x, cy = y;
-	if (cx < 0) {
-		cx = 0;
+// What entry e covers: [x, x+w) x [y, y+h), some of it on the layer.
+// 16-bit throughout: as ints gcc 4.6 kept most of it on the stack.
+static inline __attribute__((always_inline)) void dlPlace(DlEntry *e, int16_t x, int16_t y, int16_t w, int16_t h) {
+	e->x = x;
+	e->y = y;
+	int16_t x1 = (int16_t)(x + w - 1), y1 = (int16_t)(y + h - 1);
+	if (x < 0) {
+		x = 0;
 	}
-	if (cy < 0) {
-		cy = 0;
+	if (y < 0) {
+		y = 0;
 	}
-	if (x1 > kSTLayerW) {
-		x1 = kSTLayerW;
+	if (x1 > kSTLayerW - 1) {
+		x1 = kSTLayerW - 1;
 	}
-	if (y1 > kSTLayerH) {
-		y1 = kSTLayerH;
+	if (y1 > kSTLayerH - 1) {
+		y1 = kSTLayerH - 1;
 	}
-	if (x1 <= cx || y1 <= cy) {
-		return 0;
-	}
-	if (g_dlNext == g_dlEnd) {
-		return ST_dlFull();
-	}
-	DlEntry *e = g_dlNext++;
-	e->by0 = (uint8_t)(cy >> 3);
-	e->by1 = (uint8_t)((y1 - 1) >> 3);
-	e->bmask = (uint16_t)(kSTColsFrom[cx >> 4] & kSTColsTo[(x1 - 1) >> 4]);
-	e->x = (int16_t)x;
-	e->y = (int16_t)y;
-	return e;
+	e->by0 = (uint8_t)(y >> 3);
+	e->by1 = (uint8_t)(y1 >> 3);
+	e->bmask = (uint16_t)(kSTColsFrom[x >> 4] & kSTColsTo[x1 >> 4]);
 }
 
 // compared before the fields; the same function every frame is all it

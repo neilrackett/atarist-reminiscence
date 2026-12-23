@@ -197,7 +197,7 @@ static bool loadFile(const char *name, Color *cols, uint8_t *map32) {
 	if (fh < 0) {
 		return false;
 	}
-	static char buf[4096];
+	char buf[4096];
 	const long len = Fread((short)fh, sizeof(buf) - 1, buf);
 	Fclose((short)fh);
 	if (len <= 0) {
@@ -330,7 +330,7 @@ const char *ST_paletteDump(int level, int levNum, int room) {
 	uint8_t slots[32];
 	bool have[32];
 	ST_getAmigaColours(amiga, slots, have);
-	static char buf[4096];
+	char buf[4096];
 	char *q = buf;
 	q += sprintf(q, "# Flashback room palette: level %d%s, room %d\n", level, part ? (part == 1 ? " part 1" : " part 2") : "", room);
 	q += sprintf(q, "# Save as PALETTE\\%s for this room, or PALETTE\\L%d.HEX\n", name, level);

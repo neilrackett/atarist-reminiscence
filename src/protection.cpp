@@ -151,6 +151,7 @@ bool Game::handleProtectionScreenShape() {
 	return valid;
 }
 
+#ifndef ATARIST
 bool Game::handleProtectionScreenWords() {
 	bool valid = false;
 	static const int kWordsCount = 40;
@@ -257,4 +258,4 @@ bool Game::handleProtectionScreenWords() {
 	_vid.fadeOut();
 	return valid;
 }
-
+#endif

@@ -101,19 +101,10 @@ static inline uint16_t stPartBit(int part) {
 #endif
 
 #ifdef ST_PLANAR
-// a drawn frame's planes from the clip's top row down, folded: the
-// rows a scene can draw (shapes, then the captions under them). h * 33
-// + each long, not a rotation XORed: a row is 32 longs, so five bits a
-// long turned a whole row back to where it started, and every row
-// folded in alike - a shape moved up or down over a plain background
-// hashed the same.
+// a drawn frame's planes from the clip's top row down: the rows a scene
+// can draw (shapes, then the captions under them)
 static uint32_t stHashPage(const uint8_t *page, int y0) {
-	const uint32_t *w = (const uint32_t *)(page + y0 * kSTRowBytes);
-	uint32_t h = 0x811C9DC5;
-	for (int n = (Video::GAMESCREEN_H - y0) * (kSTRowBytes / 4); --n >= 0; ) {
-		h = (h << 5) + h + *w++;
-	}
-	return h;
+	return ST_hashLongs(page + y0 * kSTRowBytes, (Video::GAMESCREEN_H - y0) * (kSTRowBytes / 4));
 }
 #endif
 
@@ -209,13 +200,13 @@ void Cutscene::updateScreen() {
 		return;
 	}
 	sync(_frameDelay - 1);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	if (_newPal) {
 		_stCur.flags |= kStFPalette;
 	}
 #endif
 	updatePalette();
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	uint8_t flags = 0;
 	if (stSkipDraw()) {
 		// nothing was drawn: the front page still shows the last
@@ -224,9 +215,11 @@ void Cutscene::updateScreen() {
 		flags = kStFSkipped;
 	} else {
 		SWAP(_frontPage, _backPage);
+#ifdef ST_PLANAR
 		if (_stHash && _stHashN < kStHashMax) {
 			_stHash[_stHashN++] = stHashPage(_frontPage, _gfx._cry);
 		}
+#endif
 		if (_stSkipShow) {
 			// The frame was drawn - it had to be, the next one builds
 			// on it - but nobody has to see it: pushing a page to the
@@ -244,37 +237,13 @@ void Cutscene::updateScreen() {
 			const uint32_t dt = _stub->getTimeStamp() - t0;
 			_statCopy += dt;
 			_stCur.push = _stLastPush = stSat8(dt);
-		}
-	}
-	if (_stPalHash && !(flags & kStFSkipped) && _stPalHashN < kStHashMax) {
-		_stPalHash[_stPalHashN++] = ST_hwPaletteHash();
-	}
-	stStatsFrame(flags);
-	stDecideSkip();
-#elif defined(ATARIST_030)
-	uint8_t flags = 0;
-	if (stSkipDraw()) {
-		++_statSkipped;
-		flags = kStFSkipped;
-	} else {
-		SWAP(_frontPage, _backPage);
-		if (_stSkipShow) {
-			++_statNoShow;
-			flags = kStFUnshown;
-		} else {
-			const uint32_t t0 = _stub->getTimeStamp();
-			if (!(g_options.ab & kAbCutNoPush)) {
-				stShow(_frontPage);
-			}
-			_stub->updateScreen(0);
-			const uint32_t dt = _stub->getTimeStamp() - t0;
-			_statCopy += dt;
-			_stCur.push = _stLastPush = stSat8(dt);
+#ifndef ST_PLANAR
 			// the screen, not the page: what the band leaves out is
 			// the conversion
 			if (_stHash && _stHashN < kStHashMax) {
 				_stHash[_stHashN++] = ST_screenHash();
 			}
+#endif
 		}
 	}
 	if (_stPalHash && !(flags & kStFSkipped) && _stPalHashN < kStHashMax) {
@@ -1563,11 +1532,7 @@ void Cutscene::op_refreshAll() {
 void Cutscene::drawShapeScale(const uint8_t *data, int16_t zoom, int16_t b, int16_t c, int16_t d, int16_t e, int16_t f, int16_t g) {
 	
 	debug(DBG_CUT, "Cutscene::drawShapeScale(%d, %d, %d, %d, %d, %d, %d)", zoom, b, c, d, e, f, g);
-#ifdef ST_PLANAR
-	if (_stPrescan || stSkipDraw()) {
-		return;
-	}
-#elif defined(ATARIST)
+#ifdef ATARIST
 	if (_stPrescan || stSkipDraw()) {
 		return;
 	}
@@ -1775,11 +1740,7 @@ void Cutscene::op_drawShapeScale() {
 void Cutscene::drawShapeScaleRotate(const uint8_t *data, int16_t zoom, int16_t b, int16_t c, int16_t d, int16_t e, int16_t f, int16_t g) {
 	
 	debug(DBG_CUT, "Cutscene::drawShapeScaleRotate(%d, %d, %d, %d, %d, %d, %d)", zoom, b, c, d, e, f, g);
-#ifdef ST_PLANAR
-	if (_stPrescan || stSkipDraw()) {
-		return;
-	}
-#elif defined(ATARIST)
+#ifdef ATARIST
 	if (_stPrescan || stSkipDraw()) {
 		return;
 	}
@@ -2578,16 +2539,16 @@ void Cutscene::playText(const char *str) {
 		}
 	}
 	const int y = (128 - lines * 8) / 2;
-	#ifdef ST_PLANAR
-		ST_clearLayer(_backPage, 0xC0);
+#ifdef ATARIST
+	ST_clearLayer(_backPage, 0xC0);
 #else
 		memset(_backPage, 0xC0, _vid->_layerSize);
 #endif
 	drawText(0, y, (const uint8_t *)str, 0xC1, _backPage, kTextJustifyAlign);
-	#ifdef ST_PLANAR
-		_stub->copyRectPlanar(0, 0, _vid->_w, _vid->_h, _backPage);
+#ifdef ST_PLANAR
+	_stub->copyRectPlanar(0, 0, _vid->_w, _vid->_h, _backPage);
 #else
-		_stub->copyRect(0, 0, _vid->_w, _vid->_h, _backPage, _vid->_w);
+	_stub->copyRect(0, 0, _vid->_w, _vid->_h, _backPage, _vid->_w);
 #endif
 	_stub->updateScreen(0);
 
@@ -2795,7 +2756,7 @@ void Cutscene::playSet(const uint8_t *p, int offset) {
 	for (int i = 0; i < frames && !_stub->_pi.quit && !_interrupted; ++i) {
 		const uint32_t timestamp = _stub->getTimeStamp();
 
-		#ifdef ST_PLANAR
+#ifdef ATARIST
 		ST_clearLayer(_backPage, 0xC0);
 #else
 		memset(_backPage, 0xC0, _vid->_layerSize);
@@ -2846,7 +2807,7 @@ void Cutscene::playSet(const uint8_t *p, int offset) {
 			_stub->setPaletteEntry(0xC0 + j, &c);
 		}
 
-		#ifdef ST_PLANAR
+#ifdef ST_PLANAR
 		_stub->copyRectPlanar(0, 0, _vid->_w, _vid->_h, _backPage);
 #else
 		_stub->copyRect(0, 0, _vid->_w, _vid->_h, _backPage, _vid->_w);

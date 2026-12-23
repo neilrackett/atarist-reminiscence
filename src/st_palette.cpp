@@ -79,7 +79,6 @@ uint16_t ST_remapGen() {
 // as decoded (no requantise, no re-bake - the quantiser alone is
 // two and a half seconds on an 8MHz ST).
 struct RemapSnapshot {
-	bool valid;
 	uint8_t remap[256];
 	Color hwPal[16];
 	Color basePal[256];
@@ -104,10 +103,9 @@ void ST_setCutscenePalMode(bool enable) {
 		memcpy(g_gameRemap.hwPal, stub->_hwPal, sizeof(stub->_hwPal));
 		memcpy(g_gameRemap.basePal, stub->_basePal, sizeof(stub->_basePal));
 		memcpy(g_gameRemap.pal, stub->_pal, sizeof(stub->_pal));
-		g_gameRemap.valid = true;
 		stub->_palDirty = true;
 		stub->_remapStale = true;
-	} else if (g_gameRemap.valid) {
+	} else {
 		memcpy(stub->_remap, g_gameRemap.remap, sizeof(stub->_remap));
 		memcpy(stub->_hwPal, g_gameRemap.hwPal, sizeof(stub->_hwPal));
 		memcpy(stub->_basePal, g_gameRemap.basePal, sizeof(stub->_basePal));
@@ -127,9 +125,6 @@ void ST_setCutscenePalMode(bool enable) {
 		stub->_palDirty = false;
 		stub->_remapStale = false;
 		stub->_hwDirty = true;
-	} else {
-		stub->_palDirty = true;
-		stub->_remapStale = true;
 	}
 }
 
@@ -179,6 +174,37 @@ static inline int labDist(const Color &a, const Color &b) {
 	return dl + da + db;
 }
 
+// the slot of cols nearest to c, the first on ties; lab: as labDist sees them
+static int nearestSlot(const Color &c, const Color *cols, bool lab) {
+	long best = 0x7FFFFFFF;
+	int bs = 0;
+	for (int s = 0; s < 16; ++s) {
+		const long d = lab ? labDist(c, cols[s]) : colDist(c, cols[s]);
+		if (d < best) {
+			best = d;
+			bs = s;
+		}
+	}
+	return bs;
+}
+
+static inline uint16_t pack4(const Color &c) {
+	return (uint16_t)(((c.r >> 4) << 8) | ((c.g >> 4) << 4) | (c.b >> 4));
+}
+
+// |a - b| for nibbles a and b, at a * 16 + b
+static uint8_t g_absd[256];
+
+static void initAbsd() {
+	if (g_absd[1] == 0) {
+		for (int a = 0; a < 16; ++a) {
+			for (int b = 0; b < 16; ++b) {
+				g_absd[a * 16 + b] = (uint8_t)(a > b ? a - b : b - a);
+			}
+		}
+	}
+}
+
 // distance of two packed 4-bit colours: Manhattan, green-weighted
 static inline int dist4(uint16_t a, uint16_t b) {
 	int dr = ((a >> 8) & 15) - ((b >> 8) & 15); if (dr < 0) dr = -dr;
@@ -210,7 +236,6 @@ struct MergeCols {
 	uint8_t rh[256], gh[256], bh[256];   // the same, times 16
 	uint8_t L[256], A[256], B[256];      // CIELAB, perceptual only
 	uint16_t w[256];                     // 1 + MIN(cnt, 63), or cnt
-	uint8_t absd[256];                   // |a - b| at a * 16 + b, built once
 	bool perceptual;
 	void set(int i, uint16_t c, uint16_t cnt) {
 		if (perceptual) {
@@ -236,7 +261,7 @@ struct MergeCols {
 			int db = B[i] - B[j]; if (db < 0) db = -db;
 			return (uint32_t)(uint16_t)(dl + da + db) * wt;
 		}
-		const int d = absd[rh[i] | r[j]] + 2 * absd[gh[i] | g[j]] + absd[bh[i] | b[j]];
+		const int d = g_absd[rh[i] | r[j]] + 2 * g_absd[gh[i] | g[j]] + g_absd[bh[i] | b[j]];
 		return (uint32_t)(uint16_t)d * wt;
 	}
 };
@@ -278,6 +303,53 @@ static void nearestPartner(const MergeCols &mc, const uint32_t *dm, int n,
 	nnj[k] = (uint8_t)bj;
 }
 
+// Give each of nc colours a slot of its own: the nearest colour and slot
+// first, the first in colour-then-slot order on a tie, by the slots'
+// present colours (hw). Sixteen passes over every colour and slot took
+// that pair each time, working the distances out again; the pairs sorted
+// by distance, that order kept within a distance (a counting sort: a
+// distance is at most 60), give the same picks in one walk.
+static void assignSlots(const uint16_t *want, int nc, const Color *hw, uint8_t *slotOut) {
+	uint16_t have[16];
+	for (int sl = 0; sl < 16; ++sl) {
+		have[sl] = pack4(hw[sl]);
+	}
+	enum { kMaxD = 61 };
+	uint16_t at[kMaxD];
+	memset(at, 0, sizeof(at));
+	uint8_t dcs[16][16];
+	for (int c = 0; c < nc; ++c) {
+		for (int sl = 0; sl < 16; ++sl) {
+			const int d = dist4(want[c], have[sl]);
+			dcs[c][sl] = (uint8_t)d;
+			++at[d];
+		}
+	}
+	for (int d = 0, sum = 0; d < kMaxD; ++d) {
+		const int n = at[d];
+		at[d] = (uint16_t)sum;
+		sum += n;
+	}
+	uint8_t order[16 * 16];
+	for (int c = 0; c < nc; ++c) {
+		for (int sl = 0; sl < 16; ++sl) {
+			order[at[dcs[c][sl]]++] = (uint8_t)((c << 4) | sl);
+		}
+	}
+	bool slotUsed[16], done[16];
+	memset(slotUsed, 0, sizeof(slotUsed));
+	memset(done, 0, sizeof(done));
+	for (int k = 0, left = nc; left > 0; ++k) {
+		const int c = order[k] >> 4, sl = order[k] & 15;
+		if (!done[c] && !slotUsed[sl]) {
+			slotOut[c] = (uint8_t)sl;
+			slotUsed[sl] = true;
+			done[c] = true;
+			--left;
+		}
+	}
+}
+
 // Merge n distinct 4-bit colours down to 16 clusters and give each
 // surviving cluster a hardware slot, preferring the slot whose current
 // colour is nearest: planar pages bake slots into pixels, so content
@@ -312,7 +384,7 @@ void STPalette::quantiseClusters(uint16_t *col, uint16_t *cnt, int n, uint8_t *a
 		int16_t n;
 		uint32_t hash;
 		uint16_t col[256], cnt[256];        // what came in
-		uint16_t mcol[256], mcnt[256];      // ... and what the merge left
+		uint16_t mcol[256];                 // ... and what the merge left
 		uint8_t alias[256];
 	};
 	static Memo memo[kMemo];
@@ -327,7 +399,6 @@ void STPalette::quantiseClusters(uint16_t *col, uint16_t *cnt, int n, uint8_t *a
 		if (e.valid && e.hash == hash && e.n == n && e.perceptual == perceptual
 		    && memcmp(e.col, col, n * sizeof(*col)) == 0 && memcmp(e.cnt, cnt, n * sizeof(*cnt)) == 0) {
 			memcpy(col, e.mcol, n * sizeof(*col));
-			memcpy(cnt, e.mcnt, n * sizeof(*cnt));
 			memcpy(alias, e.alias, n);
 			goto assign;
 		}
@@ -351,13 +422,7 @@ void STPalette::quantiseClusters(uint16_t *col, uint16_t *cnt, int n, uint8_t *a
 	for (int i = 0; i < n; ++i) {
 		repW[i] = cnt[i];
 	}
-	if (mc.absd[1] == 0) {           // not yet built (|0 - 1| is 1)
-		for (int a = 0; a < 16; ++a) {
-			for (int b = 0; b < 16; ++b) {
-				mc.absd[a * 16 + b] = (uint8_t)(a > b ? a - b : b - a);
-			}
-		}
-	}
+	initAbsd();
 	// the candidates, the clusters still live, in index order
 	uint8_t cand[256];
 	int m = 0;
@@ -464,7 +529,6 @@ void STPalette::quantiseClusters(uint16_t *col, uint16_t *cnt, int n, uint8_t *a
 	free(dm);
 	}
 	memcpy(entry.mcol, col, n * sizeof(*col));
-	memcpy(entry.mcnt, cnt, n * sizeof(*cnt));
 	memcpy(entry.alias, alias, n);
 	entry.valid = true;
 	}
@@ -475,60 +539,25 @@ assign:
 	// into their pixels at draw time, so content that survives a
 	// palette change keeps its colours only if unchanged colours
 	// keep their slots.
-	int clusters[16];
+	uint8_t clusters[16], slot[16];
+	uint16_t want[16];
 	int nc = 0;
 	for (int i = 0; i < n; ++i) {
 		if (alias[i] == i) {
-			clusters[nc++] = i;
+			want[nc] = col[i];
+			clusters[nc++] = (uint8_t)i;
 		}
 	}
-	bool slotUsed[16];
-	bool clusterDone[16];
-	memset(slotUsed, 0, sizeof(slotUsed));
-	memset(clusterDone, 0, sizeof(clusterDone));
-	Color newHw[16];
-	memset(newHw, 0, sizeof(newHw));
-	for (int pass = 0; pass < nc; ++pass) {
-		long best = 0x7FFFFFFF;
-		int bc = -1, bs = -1;
-		for (int c = 0; c < nc; ++c) {
-			if (clusterDone[c]) {
-				continue;
-			}
-			const int i = clusters[c];
-			const int r1 = (col[i] >> 8) & 15, g1 = (col[i] >> 4) & 15, b1 = col[i] & 15;
-			for (int s = 0; s < 16; ++s) {
-				if (slotUsed[s]) {
-					continue;
-				}
-				int dr = r1 - (_hwPal[s].r >> 4); if (dr < 0) dr = -dr;
-				int dg = g1 - (_hwPal[s].g >> 4); if (dg < 0) dg = -dg;
-				int db = b1 - (_hwPal[s].b >> 4); if (db < 0) db = -db;
-				const long d = dr + 2 * dg + db;
-				if (d < best) {
-					best = d;
-					bc = c;
-					bs = s;
-				}
-			}
-		}
-		const int i = clusters[bc];
-		slotOf[i] = bs;
-		const uint8_t r = (col[i] >> 8) & 15, g = (col[i] >> 4) & 15, b = col[i] & 15;
-		newHw[bs].r = (r << 4) | r;
-		newHw[bs].g = (g << 4) | g;
-		newHw[bs].b = (b << 4) | b;
-		slotUsed[bs] = true;
-		clusterDone[bc] = true;
+	assignSlots(want, nc, _hwPal, slot);
+	// a slot no cluster took keeps its previous colour, so stale pixels
+	// at least stay stable
+	for (int c = 0; c < nc; ++c) {
+		slotOf[clusters[c]] = slot[c];
+		Color &hw = _hwPal[slot[c]];
+		hw.r = (uint8_t)(((want[c] >> 8) & 15) * 17);
+		hw.g = (uint8_t)(((want[c] >> 4) & 15) * 17);
+		hw.b = (uint8_t)((want[c] & 15) * 17);
 	}
-	// unused slots keep their previous colours so stale pixels at
-	// least stay stable
-	for (int s = 0; s < 16; ++s) {
-		if (!slotUsed[s]) {
-			newHw[s] = _hwPal[s];
-		}
-	}
-	memcpy(_hwPal, newHw, sizeof(_hwPal));
 }
 
 // --- cutscene palette collection and locking -------------------
@@ -564,10 +593,6 @@ static bool g_partUsed[kCutParts];
 static int g_collectPart;
 static uint16_t g_partLast[kCutParts][kCutEntries]; // last palette collected
 
-static inline uint16_t pack4(const Color &c) {
-	return (uint16_t)(((c.r >> 4) << 8) | ((c.g >> 4) << 4) | (c.b >> 4));
-}
-
 void ST_cutscenePalReset() {
 	memset(g_partUsed, 0, sizeof(g_partUsed));
 	g_collectPart = 0;
@@ -576,9 +601,6 @@ void ST_cutscenePalReset() {
 void ST_cutscenePalPart(int part) {
 	g_collectPart = (part < kCutParts) ? part : (kCutParts - 1);
 }
-
-// |a - b| for nibbles a and b, at a * 16 + b
-static uint8_t g_absd[256];
 
 void ST_cutscenePalCollect(const uint16_t *packed) {
 	if (noColours()) {
@@ -612,13 +634,7 @@ void ST_cutscenePalCollect(const uint16_t *packed) {
 	if (nChanged == 0) {
 		return;
 	}
-	if (g_absd[0x10] == 0) {
-		for (int i = 0; i < 16; ++i) {
-			for (int j = 0; j < 16; ++j) {
-				g_absd[i * 16 + j] = (uint8_t)(i > j ? i - j : j - i);
-			}
-		}
-	}
+	initAbsd();
 	for (int i = 0; i < kCutEntries; ++i) {
 		last[i] = packed[i];
 	}
@@ -739,61 +755,16 @@ void ST_cutscenePalLock(int part) {
 	// give each surviving cluster the free slot whose current colour
 	// is nearest, so slots stay put across re-locks where they can
 	int clusters[16];
+	uint16_t want[16];
 	int nc = 0;
 	for (int i = 0; i < kCutEntries && nc < 16; ++i) {
 		if (alias[i] == i) {
+			want[nc] = rep[i];
 			clusters[nc++] = i;
 		}
 	}
-	bool slotUsed[16], clusterDone[16];
-	memset(slotUsed, 0, sizeof(slotUsed));
-	memset(clusterDone, 0, sizeof(clusterDone));
 	uint8_t slotOfCluster[16];
-	// every cluster's distance to every slot's colour, once, rather
-	// than again in each of the sixteen passes
-	uint16_t slotPacked[16];
-	for (int sl = 0; sl < 16; ++sl) {
-		slotPacked[sl] = pack4(stub->_hwPal[sl]);
-	}
-	uint8_t dcs[16][16];
-	for (int c = 0; c < nc; ++c) {
-		const uint16_t rc = rep[clusters[c]];
-		for (int sl = 0; sl < 16; ++sl) {
-			dcs[c][sl] = (uint8_t)dist4(rc, slotPacked[sl]);
-		}
-	}
-	// Sixteen passes each took the nearest free cluster and slot, the
-	// first in cluster-then-slot order on a tie. The pairs sorted by
-	// distance, that order kept within a distance (a counting sort:
-	// a distance is at most 60), give the same picks in one walk.
-	enum { kMaxD = 61 };
-	uint16_t at[kMaxD];
-	memset(at, 0, sizeof(at));
-	for (int c = 0; c < nc; ++c) {
-		for (int sl = 0; sl < 16; ++sl) {
-			++at[dcs[c][sl]];
-		}
-	}
-	for (int d = 0, sum = 0; d < kMaxD; ++d) {
-		const int n = at[d];
-		at[d] = (uint16_t)sum;
-		sum += n;
-	}
-	uint8_t order[16 * 16];
-	for (int c = 0; c < nc; ++c) {
-		for (int sl = 0; sl < 16; ++sl) {
-			order[at[dcs[c][sl]]++] = (uint8_t)((c << 4) | sl);
-		}
-	}
-	for (int k = 0, left = nc; k < nc * 16 && left > 0; ++k) {
-		const int c = order[k] >> 4, sl = order[k] & 15;
-		if (!clusterDone[c] && !slotUsed[sl]) {
-			slotOfCluster[c] = (uint8_t)sl;
-			slotUsed[sl] = true;
-			clusterDone[c] = true;
-			--left;
-		}
-	}
+	assignSlots(want, nc, stub->_hwPal, slotOfCluster);
 
 	bool repSet[16];
 	uint16_t slotColour[16];
@@ -913,24 +884,17 @@ int STPalette::customSlotFor(int i) {
 	if (a < 32 && _customMap[a] < 16) {
 		return _customMap[a];
 	}
+	if (!g_options.palette_hue) {
+		return nearestSlot(_pal[i], _customCols, false);
+	}
 	long best = 0x7FFFFFFF;
 	int bs = 0;
-	if (g_options.palette_hue) {
-		const HueColour c(_pal[i]);
-		for (int s = 0; s < 16; ++s) {
-			const long d = c.dist(g_customHue[s]);
-			if (d < best) {
-				best = d;
-				bs = s;
-			}
-		}
-	} else {
-		for (int s = 0; s < 16; ++s) {
-			const long d = colDist(_pal[i], _customCols[s]);
-			if (d < best) {
-				best = d;
-				bs = s;
-			}
+	const HueColour c(_pal[i]);
+	for (int s = 0; s < 16; ++s) {
+		const long d = c.dist(g_customHue[s]);
+		if (d < best) {
+			best = d;
+			bs = s;
 		}
 	}
 	return bs;
@@ -1055,14 +1019,7 @@ void STPalette::buildRemap() {
 					}
 				}
 				if (bs < 0) {
-					long best = 0x7FFFFFFF;
-					for (int s = 0; s < 16; ++s) {
-						const long d = perceptual ? labDist(_pal[i], _hwPal[s]) : colDist(_pal[i], _hwPal[s]);
-						if (d < best) {
-							best = d;
-							bs = s;
-						}
-					}
+					bs = nearestSlot(_pal[i], _hwPal, perceptual);
 				}
 				moved |= (_remap[i] != (uint8_t)bs);
 				_remap[i] = (uint8_t)bs;
@@ -1110,7 +1067,7 @@ void STPalette::buildRemap() {
 			entryCluster[i] = 0xFF;
 			continue;
 		}
-		const uint16_t c = ((_pal[i].r >> 4) << 8) | ((_pal[i].g >> 4) << 4) | (_pal[i].b >> 4);
+		const uint16_t c = pack4(_pal[i]);
 		int j = 0;
 		for (; j < n; ++j) {
 			if (col[j] == c) {
@@ -1149,16 +1106,7 @@ void STPalette::buildRemap() {
 				continue;
 			}
 			// excluded cutscene entry: nearest surviving colour
-			long best = 0x7FFFFFFF;
-			int bs = 0;
-			for (int s = 0; s < 16; ++s) {
-				const long d = colDist(_pal[i], _hwPal[s]);
-				if (d < best) {
-					best = d;
-					bs = s;
-				}
-			}
-			newRemap[i] = bs;
+			newRemap[i] = (uint8_t)nearestSlot(_pal[i], _hwPal, false);
 			continue;
 		}
 		int c = entryCluster[i];

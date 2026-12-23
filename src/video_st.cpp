@@ -27,24 +27,19 @@ extern "C" {
 // view composes - sprites consult the priority plane - while the bare
 // view presents: a whole-content copy through the masked view would
 // colour-key on that plane and drop foreground pixels.
-// What has written a priority plane since the last frame's restore,
-// as one bounding box. The plane changes only where something marks
-// or clears it - the fills, and the few sprites drawn with priority,
-// which in an ordinary frame is none, or the inventory icon when a
-// sprite crossed it - so the per-block restore of it (measured at 2.1ms a frame on an
-// 8MHz ST) is skipped everywhere the box does not reach. Writers
-// report their own rectangle; the ones that cover a layer say so
-// with ST_prioTouched.
-static int16_t g_prioX0, g_prioY0, g_prioX1 = -1, g_prioY1 = -1;
-
-// The same touches as blocks, kept until taken (ST_takePrioBlocks): the
-// display list restores the priority plane only where it may differ from
-// the room's, and a frame's MARKs can stay on the layer for many frames.
+// What has written a priority plane, as blocks, kept until taken
+// (ST_takePrioBlocks): the restore puts the priority plane back only
+// where it may differ from the room's, and a frame's MARKs can stay on
+// the layer for many frames. The plane changes only where something
+// marks or clears it - the fills, and the few sprites drawn with
+// priority, which in an ordinary frame is none, or the inventory icon
+// when a sprite crossed it - so restoring all of it (measured at 2.1ms a
+// frame on an 8MHz ST) is skipped everywhere else. Writers report their
+// own rectangle; the ones that cover a layer say so with ST_prioTouched.
 static uint16_t g_prioBlk[kSTBlockRows];
-// the whole layer is marked already, for each of the two takers: a
-// room build marks it a tile at a time, and the blocks' loop made that
-// a sixth of the build
-static bool g_prioAllRect, g_prioAllBlk;
+// the whole layer is marked already: a room build marks it a tile at a
+// time, and the blocks' loop made that a sixth of the build
+static bool g_prioAllBlk;
 
 const uint16_t kSTColsFrom[16] = {
 	0xFFFF, 0x7FFF, 0x3FFF, 0x1FFF, 0x0FFF, 0x07FF, 0x03FF, 0x01FF,
@@ -76,65 +71,71 @@ void ST_prioTouchedRect(int x, int y, int w, int h) {
 	}
 	const int x1 = x + w - 1;
 	const int y1 = y + h - 1;
-	{
-		const int bx0 = (x < 0) ? 0 : (x >> 4);
-		const int bx1 = (x1 >= kSTLayerW) ? 15 : (x1 >> 4);
-		const int by0 = (y < 0) ? 0 : (y >> 3);
-		const int by1 = (y1 >= kSTLayerH) ? kSTBlockRows - 1 : (y1 >> 3);
-		if (bx0 <= bx1) {
-			const uint16_t m = (uint16_t)(kSTColsFrom[bx0] & kSTColsTo[bx1]);
-			for (int j = by0; j <= by1; ++j) {
-				g_prioBlk[j] |= m;
-			}
+	const int bx0 = (x < 0) ? 0 : (x >> 4);
+	const int bx1 = (x1 >= kSTLayerW) ? 15 : (x1 >> 4);
+	const int by0 = (y < 0) ? 0 : (y >> 3);
+	const int by1 = (y1 >= kSTLayerH) ? kSTBlockRows - 1 : (y1 >> 3);
+	if (bx0 <= bx1) {
+		const uint16_t m = (uint16_t)(kSTColsFrom[bx0] & kSTColsTo[bx1]);
+		for (int j = by0; j <= by1; ++j) {
+			g_prioBlk[j] |= m;
 		}
-	}
-	if (g_prioX1 < g_prioX0) {
-		g_prioX0 = (int16_t)x;
-		g_prioY0 = (int16_t)y;
-		g_prioX1 = (int16_t)x1;
-		g_prioY1 = (int16_t)y1;
-		return;
-	}
-	if (x < g_prioX0) {
-		g_prioX0 = (int16_t)x;
-	}
-	if (y < g_prioY0) {
-		g_prioY0 = (int16_t)y;
-	}
-	if (x1 > g_prioX1) {
-		g_prioX1 = (int16_t)x1;
-	}
-	if (y1 > g_prioY1) {
-		g_prioY1 = (int16_t)y1;
 	}
 }
 
 void ST_prioTouched() {
-	if (g_prioAllRect && g_prioAllBlk) {
+	if (g_prioAllBlk) {
 		return;
 	}
 	ST_prioTouchedRect(0, 0, kSTLayerW, kSTLayerH);
-	g_prioAllRect = g_prioAllBlk = true;
+	g_prioAllBlk = true;
 }
 
-bool ST_takePrioRect(int *x0, int *y0, int *x1, int *y1) {
-	if (g_prioX1 < g_prioX0) {
-		return false;
+// Which blocks of the room itself have priority bits, a block row at a
+// time as it is first asked for: a sprite looks before it scans the
+// plane under it, 5K cycles a frame of reading zeros in most rooms.
+static const uint8_t *g_prioFront, *g_prioBack;
+static const uint16_t *g_prioKept;
+static uint16_t g_roomPrio[kSTBlockRows];
+static bool g_roomPrioDone[kSTBlockRows];
+
+void ST_prioRoom(const uint8_t *front, const uint8_t *back, const uint16_t *kept) {
+	g_prioFront = front;
+	g_prioBack = back;
+	g_prioKept = kept;
+	memset(g_roomPrioDone, 0, sizeof(g_roomPrioDone));
+}
+
+static __attribute__((noinline)) void scanRoomPrio(int j) {
+	enum { kRow = kSTPrioRowBytes / 4 };
+	const uint32_t *q = (const uint32_t *)(g_prioBack + kSTPlaneBytes + j * (8 * kSTPrioRowBytes));
+	uint16_t m = 0;
+	for (int c = kRow; --c >= 0; ++q) {
+		const uint32_t v = q[0] | q[kRow] | q[2 * kRow] | q[3 * kRow] | q[4 * kRow] | q[5 * kRow] | q[6 * kRow] | q[7 * kRow];
+		m <<= 2;
+		if (v >> 16) {
+			m |= 2;
+		}
+		if ((uint16_t)v) {
+			m |= 1;
+		}
 	}
-	*x0 = g_prioX0;
-	*y0 = g_prioY0;
-	*x1 = g_prioX1;
-	*y1 = g_prioY1;
-	g_prioX0 = g_prioY0 = 0;
-	g_prioX1 = g_prioY1 = -1;
-	g_prioAllRect = false;
-	return true;
+	g_roomPrio[j] = m;
+	g_roomPrioDone[j] = true;
 }
 
-void ST_prioDropRect() {
-	g_prioX0 = g_prioY0 = 0;
-	g_prioX1 = g_prioY1 = -1;
-	g_prioAllRect = false;
+bool ST_prioBlocks(const uint8_t *layer, int bx0, int bx1, int by0, int by1) {
+	if (layer != g_prioFront) {
+		return true;
+	}
+	uint16_t any = 0;
+	for (int j = by0; j <= by1; ++j) {
+		if (!g_roomPrioDone[j]) {
+			scanRoomPrio(j);
+		}
+		any |= g_roomPrio[j] | g_prioBlk[j] | g_prioKept[j];
+	}
+	return (any & kSTColsFrom[bx0] & kSTColsTo[bx1]) != 0;
 }
 
 STDL_Surface *ST_layerView(uint8_t *layer, bool masked) {
@@ -765,69 +766,6 @@ void ST_amigaTile8(uint8_t *out, const uint8_t *tile, const uint32_t *pair, bool
 	packCellsAsm(out, t, 8, m, 8, g_spread[0], pair);
 }
 
-void ST_amigaPlace(uint8_t *layer, int x, int y, const uint8_t *prep, int units, int rows, bool setPrio) {
-	ST_prioTouched();
-	int r0 = 0, r1 = rows;
-	if (y < 0) {
-		r0 = -y;
-	}
-	if (y + rows > kSTLayerH) {
-		r1 = kSTLayerH - y;
-	}
-	if (r0 >= r1) {
-		return;
-	}
-	const int stride = units * 8;
-	const long prio = setPrio ? 0xFF : 0;
-	if ((x & 7) == 0) {
-		// byte-aligned: every unit lands in one plane byte per plane
-		int u0 = 0, u1 = units;
-		if (x < 0) {
-			u0 = -x >> 3;
-		}
-		if (x + units * 8 > kSTLayerW) {
-			u1 = (kSTLayerW - x) >> 3;
-		}
-		if (u0 >= u1) {
-			return;
-		}
-		const int bx0 = (x >> 3) + u0;
-		const uint8_t *c = prep + r0 * stride + u0 * 8;
-		uint8_t *d = layer + (y + r0) * kSTRowBytes + ((bx0 >> 1) << 3) + (bx0 & 1);
-		uint8_t *pr = layer + kSTPlaneBytes + (y + r0) * kSTPrioRowBytes + bx0;
-		placeCellsAsm(d, pr, c, u1 - u0, bx0 & 1, prio, r1 - r0, stride);
-		return;
-	}
-	// Unaligned (never seen in the shipped rooms, kept for safety):
-	// each unit straddles two plane bytes, so shift its cell into a
-	// 16-bit window and place the two halves separately.
-	const int s = x & 7;
-	const int bxBase = x >> 3;              // arithmetic: x may be negative
-	for (int r = r0; r < r1; ++r) {
-		const uint8_t *c = prep + r * stride;
-		uint8_t *row = layer + (y + r) * kSTRowBytes;
-		uint8_t *prRow = layer + kSTPlaneBytes + (y + r) * kSTPrioRowBytes;
-		for (int u = 0; u < units; ++u, c += 8) {
-			if (c[1] == 0) {
-				continue;
-			}
-			uint8_t half[8];
-			for (int side = 0; side < 2; ++side) {
-				const int bx = bxBase + u + side;
-				if (bx < 0 || bx >= kSTLayerW / 8) {
-					continue;
-				}
-				for (int k = 0; k < 8; ++k) {
-					half[k] = side == 0 ? (uint8_t)(c[k] >> s) : (uint8_t)(c[k] << (8 - s));
-				}
-				if (half[1]) {
-					placeCellsAsm(row + ((bx >> 1) << 3) + (bx & 1), prRow + bx, half, 1, bx & 1, prio, 1, 8);
-				}
-			}
-		}
-	}
-}
-
 /*
  * Front-to-back placement. The SGD scenery paints a room three or
  * four times over: the list is back to front, and most of what an
@@ -994,7 +932,18 @@ extern "C" void placeCellsCovAsm(uint8_t *d, uint8_t *cov, const uint8_t *cells,
 }
 #endif
 
-void ST_amigaPlaceCov(uint8_t *layer, int x, int y, const uint8_t *prep, int units, int rows) {
+// A block of cells at (x, y), clipped to the layer. cov: front to back
+// under the coverage plane, else over what is there, the priority
+// plane cleared where it lands.
+static inline void placeCells(uint8_t *d, uint8_t *pr, const uint8_t *c, int n, int odd, int rows, int stride, bool cov) {
+	if (cov) {
+		placeCellsCovAsm(d, pr, c, n, odd, g_notRep, rows, stride);
+	} else {
+		placeCellsAsm(d, pr, c, n, odd, 0, rows, stride);
+	}
+}
+
+void ST_amigaPlace(uint8_t *layer, int x, int y, const uint8_t *prep, int units, int rows, bool cov) {
 	ST_prioTouched();
 	if (!g_spreadReady) {
 		initSpread();
@@ -1011,6 +960,7 @@ void ST_amigaPlaceCov(uint8_t *layer, int x, int y, const uint8_t *prep, int uni
 	}
 	const int stride = units * 8;
 	if ((x & 7) == 0) {
+		// byte-aligned: every unit lands in one plane byte per plane
 		int u0 = 0, u1 = units;
 		if (x < 0) {
 			u0 = -x >> 3;
@@ -1022,19 +972,20 @@ void ST_amigaPlaceCov(uint8_t *layer, int x, int y, const uint8_t *prep, int uni
 			return;
 		}
 		const int bx0 = (x >> 3) + u0;
-		const uint8_t *c = prep + r0 * stride + u0 * 8;
-		uint8_t *d = layer + (y + r0) * kSTRowBytes + ((bx0 >> 1) << 3) + (bx0 & 1);
-		uint8_t *cov = layer + kSTPlaneBytes + (y + r0) * kSTPrioRowBytes + bx0;
-		placeCellsCovAsm(d, cov, c, u1 - u0, bx0 & 1, g_notRep, r1 - r0, stride);
+		placeCells(layer + (y + r0) * kSTRowBytes + ((bx0 >> 1) << 3) + (bx0 & 1),
+			layer + kSTPlaneBytes + (y + r0) * kSTPrioRowBytes + bx0,
+			prep + r0 * stride + u0 * 8, u1 - u0, bx0 & 1, r1 - r0, stride, cov);
 		return;
 	}
-	// unaligned, as in ST_amigaPlace
+	// Unaligned (never seen in the shipped rooms, kept for safety):
+	// each unit straddles two plane bytes, so shift its cell into a
+	// 16-bit window and place the two halves separately.
 	const int s = x & 7;
-	const int bxBase = x >> 3;
+	const int bxBase = x >> 3;              // arithmetic: x may be negative
 	for (int r = r0; r < r1; ++r) {
 		const uint8_t *c = prep + r * stride;
 		uint8_t *row = layer + (y + r) * kSTRowBytes;
-		uint8_t *covRow = layer + kSTPlaneBytes + (y + r) * kSTPrioRowBytes;
+		uint8_t *prRow = layer + kSTPlaneBytes + (y + r) * kSTPrioRowBytes;
 		for (int u = 0; u < units; ++u, c += 8) {
 			if (c[1] == 0) {
 				continue;
@@ -1049,7 +1000,7 @@ void ST_amigaPlaceCov(uint8_t *layer, int x, int y, const uint8_t *prep, int uni
 					half[k] = side == 0 ? (uint8_t)(c[k] >> s) : (uint8_t)(c[k] << (8 - s));
 				}
 				if (half[1]) {
-					placeCellsCovAsm(row + ((bx >> 1) << 3) + (bx & 1), covRow + bx, half, 1, bx & 1, g_notRep, 1, 8);
+					placeCells(row + ((bx >> 1) << 3) + (bx & 1), prRow + bx, half, 1, bx & 1, 1, 8, cov);
 				}
 			}
 		}
@@ -1144,17 +1095,6 @@ void ST_amigaPlaceCovEnd(uint8_t *layer, uint8_t colour8) {
 	memset(layer + kSTPlaneBytes, 0, kSTPrioRowBytes * kSTLayerH);
 }
 
-unsigned ST_i8Flags(unsigned flags) {
-	unsigned f = 0;
-	if (flags & kSTSpriteXflip) {
-		f |= STDL_I8_XFLIP;
-	}
-	if (flags & kSTSpriteColMajor) {
-		f |= STDL_I8_COLMAJOR;
-	}
-	return f;
-}
-
 void ST_drawSprite(uint8_t *layer, const uint8_t *src, int pitch, int x, int y, int w, int h, const uint8_t *map16, unsigned flags, bool setPrio) {
 	// maskless view unless the priority plane is read or set: see
 	// blitRec (spritecache_st.cpp)
@@ -1163,7 +1103,7 @@ void ST_drawSprite(uint8_t *layer, const uint8_t *src, int pitch, int x, int y, 
 		return;
 	}
 	pageTouch(layer, x, x + w, y, y + h);
-	unsigned f = ST_i8Flags(flags);
+	unsigned f = (flags & kSTSpriteXflip) ? STDL_I8_XFLIP : 0;
 	if (flags & kSTSpriteRespectPrio) {
 		f |= STDL_I8_UNDER;
 	}

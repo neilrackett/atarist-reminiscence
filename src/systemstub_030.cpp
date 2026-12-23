@@ -28,7 +28,7 @@
  *
  * Register 0 is black, everywhere. It is the colour of the border round
  * the screen memory, which nothing drawn can reach (a Falcon's on an RGB
- * monitor, outside the overscan picture), and the game's colour 0 is a
+ * monitor, beside the 320-pixel lines), and the game's colour 0 is a
  * room's background: the jungle had a teal border. So the border index
  * is kSwap, slot 7's first entry, which the Amiga data never loads or
  * draws in (Video::AMIGA_setLevelPalettes): every pixel is XORed with it
@@ -95,7 +95,7 @@ struct SystemStub_030 : SystemStub_Atari {
 	int _palLo, _palHi;
 	struct Tex {
 		const uint8_t *buf;
-		int pitch, w, h;
+		int pitch;
 		SDL_Texture *tex;
 	} _tex[kTextures];
 	int _nextTex;
@@ -331,17 +331,14 @@ void SystemStub_030::getPalette(uint8_t *pal, int n) {
 }
 
 void SystemStub_030::setPaletteEntry(int i, const Color *c) {
-#ifdef ATARIST_030_ST
-	// on an ST, as the ST build: an entry set to what it was changes
-	// nothing
-	if (g_stpal) {
-		if (_cols[i].r == c->r && _cols[i].g == c->g && _cols[i].b == c->b) {
-			return;
-		}
-		_palDirty = true;
+	// as the ST build: an entry set to what it was changes nothing
+	if (_cols[i].r == c->r && _cols[i].g == c->g && _cols[i].b == c->b) {
+		return;
 	}
-#endif
 	_cols[i] = *c;
+#ifdef ATARIST_030_ST
+	_palDirty = true;
+#endif
 	if (i < _palLo) {
 		_palLo = i;
 	}
@@ -361,7 +358,7 @@ SDL_Texture *SystemStub_030::texture(const uint8_t *buf, int pitch) {
 	_lastPitch = pitch;
 	for (int i = 0; i < kTextures; ++i) {
 		const Tex &t = _tex[i];
-		if (t.tex && t.buf == buf && t.pitch == pitch && t.w == _srcW && t.h == _srcH) {
+		if (t.tex && t.buf == buf && t.pitch == pitch) {
 			_lastTex = t.tex;
 			return t.tex;
 		}
@@ -373,8 +370,6 @@ SDL_Texture *SystemStub_030::texture(const uint8_t *buf, int pitch) {
 	}
 	t.buf = buf;
 	t.pitch = pitch;
-	t.w = _srcW;
-	t.h = _srcH;
 	t.tex = STDL_SDL2_CreateTextureFrom(_ren, (void *)buf, _srcW, _srcH, pitch);
 	if (!t.tex) {
 		error("Screen: %s", SDL_GetError());
@@ -485,20 +480,14 @@ void SystemStub_030::fadeScreen() {
 
 // What a frame put up (replay_hash, Cutscene::updateScreen and the
 // replays): the page Flip was last handed, the whole of its memory, and
-// the colours as the registers got them, folded h * 33 + each long as
-// the ST build's page hash is
+// the colours as the registers got them (ST_hashLongs)
 uint32_t ST_screenHash() {
 	const uint8_t *base;
 	long bytes;
 	if (STDL_SDL2_GetShownPage(g_stub->_ren, &base, &bytes) != 0 || !base) {
 		return 0;
 	}
-	const uint32_t *p = (const uint32_t *)base;
-	uint32_t h = 0x811C9DC5;
-	for (long n = bytes / 4; --n >= 0; ) {
-		h = (h << 5) + h + *p++;
-	}
-	return h;
+	return ST_hashLongs(base, bytes / 4);
 }
 
 // a TT's registers take 4 bits a gun and a Falcon's are 0x00RRGGBB here,

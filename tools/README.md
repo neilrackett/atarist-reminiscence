@@ -304,13 +304,13 @@ then the time each room took to enter. It exits non-zero when a picture
 or an ending differs. `SCENS=` narrows the scenarios, `MACHINE=`,
 `MEM=` and `UNP=` pass through.
 
-The reference is one `replay_hash=true` run, tag `ref`, of the build
+The reference is one `replay_hash=true` run, tag `refh`, of the build
 with every sprite drawn from its source and whole frames redrawn
 (`ab=24`, no bakes and no display list - the drawing nearest upstream's).
 Make it again whenever a scenario is added or recorded again:
 
 ```
-CFG="ab=24;replay_hash=true" tools/bench/replay.sh ref st SCENARIO...
+CFG="ab=24;replay_hash=true" tools/bench/replay.sh refh st SCENARIO...
 ```
 
 **Saves in busy rooms.** `tools/bench/teleport-save.py SRC.SAV LEVEL ROOM

@@ -119,8 +119,7 @@ void ST_copyGroupRows(uint8_t *d, int dStride, const uint8_t *s, int sStride, in
 // sprite draw flags (replacing Video::drawSpriteSub1..6)
 enum {
 	kSTSpriteXflip = 1 << 0,
-	kSTSpriteColMajor = 1 << 1,
-	kSTSpriteRespectPrio = 1 << 2,
+	kSTSpriteRespectPrio = 1 << 1,
 };
 
 // current logical->hardware colour map, rebuilt if the palette
@@ -162,11 +161,6 @@ inline void ST_buildMap16(uint8_t colMask, uint8_t *map16) {
 		map16[c] = remap[colMask | c];
 	}
 }
-
-// Is source row y actually displayed? The 224->200 mapping (squash
-// drop list, or the crop window) lives in the stub; callers placing
-// content by hand must ask instead of reproducing the arithmetic.
-bool ST_rowVisible(int y);
 
 // frames whose overscan border flip was missed (see STDL); 0 when
 // overscan is off
@@ -301,12 +295,17 @@ void ST_prioTouchedRect(int x, int y, int w, int h);
 void ST_takePrioBlocks(uint16_t *acc);
 // ... or let them go, for a taker that has its own record
 void ST_prioDropBlocks();
-void ST_prioDropRect();
+// The front layer's priority plane is the room's, but for the blocks
+// touched since the call before last that took them, which kept says
+// (Video::_prioDirty). Called when the room's layer has been drawn anew.
+void ST_prioRoom(const uint8_t *front, const uint8_t *back, const uint16_t *kept);
+// May any of these blocks of a layer have priority bits? true for a layer
+// that is not the front one.
+bool ST_prioBlocks(const uint8_t *layer, int bx0, int bx1, int by0, int by1);
 // a row of block columns (16 pixels each): bits for columns [i, 15] and
 // for [0, i], so columns [a, b] are kSTColsFrom[a] & kSTColsTo[b]
 extern const uint16_t kSTColsFrom[16], kSTColsTo[16];
 void ST_prioTouched();
-bool ST_takePrioRect(int *x0, int *y0, int *x1, int *y1);
 
 // the two 16-pixel groups from the one holding x, h rows from y,
 // planes and priority plane, to and from a buffer of 5 longs a row
@@ -376,9 +375,18 @@ void ST_beamSync();
 // colour 0 transparent when keyZero, through the pair table
 // ST_tilePalette gives for its palette base. ST_amigaPlace clips to
 // the layer; x is normally a multiple of 8.
+//
+// With cov it builds front to back: the layer must start black with a
+// zero priority plane, which serves as per-unit coverage; a cell paints
+// only pixels no earlier call has, so placing a room's list last to
+// first gives the same picture without the overdraw.
+// ST_amigaPlaceCovEnd finishes the build: colour8 goes into every pixel
+// no cell reached (the chunky room's colour 0 was a colour like any
+// other) and the priority plane is cleared for its real job.
 void ST_amigaPrepare(uint8_t *out, const uint8_t *planes, int planeSize, int units, int rows, const uint8_t *mask, uint8_t pal);
 void ST_amigaTile8(uint8_t *out, const uint8_t *tile, const uint32_t *pair, bool xflip, bool yflip, bool keyZero);
-void ST_amigaPlace(uint8_t *layer, int x, int y, const uint8_t *prep, int units, int rows, bool setPrio);
+void ST_amigaPlace(uint8_t *layer, int x, int y, const uint8_t *prep, int units, int rows, bool cov);
+void ST_amigaPlaceCovEnd(uint8_t *layer, uint8_t colour8);
 
 // the tile packer's pair table for palette base pal (0x00, 0x10, 0x80
 // or 0x90), and a version of the colours it maps to that changes only
@@ -396,19 +404,8 @@ void ST_buildPairTable(const uint8_t *map16, uint32_t *t);
 extern "C" void placeTile8Asm(uint8_t *d, uint8_t *pr, const uint8_t *cells, long prio);
 extern "C" void placeTile8OpaqueAsm(uint8_t *d, uint8_t *pr, const uint8_t *cells, long prio);
 
-// as ST_amigaPlace for a front-to-back build: the layer must start
-// black with a zero priority plane, which serves as per-unit
-// coverage; a cell paints only pixels no earlier call has, so
-// placing a room's list last to first gives the same picture
-// without the overdraw. ST_amigaPlaceCovEnd finishes the build:
-// colour8 goes into every pixel no cell reached (the chunky room's
-// colour 0 was a colour like any other) and the priority plane is
-// cleared for its real job.
-void ST_amigaPlaceCov(uint8_t *layer, int x, int y, const uint8_t *prep, int units, int rows);
-void ST_amigaPlaceCovEnd(uint8_t *layer, uint8_t colour8);
-
 // drawSpriteSub replacement; src indexing matches the chunky code:
-// row-major src[j*pitch +/- i], column-major src[+/-i*pitch + j].
+// src[j*pitch +/- i].
 // map16[c] = hardware colour for source value c (0 = transparent).
 // setPrio marks drawn pixels as foreground.
 void ST_drawSprite(uint8_t *layer, const uint8_t *src, int pitch, int x, int y, int w, int h, const uint8_t *map16, unsigned flags, bool setPrio);
@@ -442,8 +439,6 @@ typedef bool (*STSprDecodeFn)(void *ctx, int kind, const uint8_t *data, int w, i
 const uint32_t *ST_spreadTable();
 const uint8_t *ST_bitrevTable();
 const uint32_t *ST_repTable();           // a byte in all four bytes of a long
-// STDL_BlitIndexed8's flags for a sprite's x flip and column-major layout
-unsigned ST_i8Flags(unsigned flags);
 extern "C" void packCellsAsm(uint8_t *out, const uint8_t *s0, long planeSize,
 	const uint8_t *mask, long n, const uint32_t *spread, const uint32_t *pair);
 void ST_sprSetDecoder(STSprDecodeFn fn, void *ctx, uint8_t *scratch, uint32_t scratchSize);
@@ -452,11 +447,9 @@ void ST_sprDraw(uint8_t *layer, int kind, const uint8_t *data, uint32_t ident, i
 // give the bakes' memory back: a level is about to load, or a cutscene
 // is short of room (Game::playCutscene); the next draw asks for it again
 void ST_sprRelease();
-// give back the decoded rooms kept for revisits (Video::AMIGA_decodeLev)
-// and the room tile table
-void ST_roomCacheRelease();
-// both of the above: the caches that take what RAM there is and come
-// back as play needs them
+// give back the caches that take what RAM there is and come back as
+// play needs them: the rooms kept for revisits (Video::AMIGA_decodeLev)
+// and, on the ST, the sprite bakes and the room tile table
 void ST_releaseRamCaches();
 // the layer as an STDL surface; masked: with the priority plane as its mask
 STDL_Surface *ST_layerView(uint8_t *layer, bool masked);
@@ -503,6 +496,20 @@ void ST_logFreeMemory(const char *where);
 // the hashes' step: a 32-bit rotate left by 5
 static inline uint32_t ST_rol5(uint32_t h) {
 	return (h << 5) | (h >> 27);
+}
+
+// A picture's hash, for the replays and the cutscene bench: h * 33 + each
+// long, not a rotation by five. A row of the layer is 32 longs, so five
+// bits a long turned a whole row back to where it started, and every row
+// folded in alike: a shape a row too high over a plain background hashed
+// the same.
+static inline uint32_t ST_hashLongs(const void *mem, int longs) {
+	const uint32_t *p = (const uint32_t *)mem;
+	uint32_t h = 0x811C9DC5;
+	while (--longs >= 0) {
+		h = (h << 5) + h + *p++;
+	}
+	return h;
 }
 
 // the largest free block, in K, as GEMDOS gives it (see ST_logFreeMemory)

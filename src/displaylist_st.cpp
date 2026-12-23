@@ -46,7 +46,6 @@ static int g_cur;                // the list being written
 DlEntry *g_dlNext;
 DlEntry *g_dlEnd;
 bool g_stDlRec;                      // writing it (ST_dlRecording)
-bool g_dlTokOpen;
 uint8_t *g_stDlFront;
 static bool g_prevValid;         // the other list is what the front layer shows
 static bool g_flushed;           // drawn early this frame; the rest went straight to the layer
@@ -65,22 +64,11 @@ void ST_dlBegin(uint8_t *front) {
 	g_dlEnd = g_dlNext + kDlMax;
 	g_flushed = false;
 	g_stDlRec = true;
-	g_dlTokOpen = false;               // fixed at the first draw: the logic runs first, and may move the colours
-}
-
-// the end of the frame's fixed palette tokens: false if the colours
-// moved under its draws
-static bool closeTokens() {
-	if (!g_dlTokOpen) {
-		return true;
-	}
-	g_dlTokOpen = false;
-	return ST_sprTokensEnd();
 }
 
 void ST_dlAbort() {
 	g_stDlRec = false;
-	closeTokens();
+	ST_sprTokensEnd();
 	g_prevValid = false;             // the front layer is no longer what a list says
 }
 
@@ -110,13 +98,12 @@ void ST_dlFlushNow() {
 	}
 }
 
-DlEntry *ST_dlFull() {
+void ST_dlFull() {
 	if (!g_warned) {
 		g_warned = true;
 		warning("Display list full: a frame drew more than %d things", (int)kDlMax);
 	}
 	ST_dlFlushNow();
-	return 0;
 }
 
 bool ST_dlFlushed() {
@@ -124,10 +111,15 @@ bool ST_dlFlushed() {
 }
 
 bool ST_dlAddGlyph(const uint8_t *src, int pitch, int x, int y, uint8_t v, bool setPrio) {
-	DlEntry *e = dlNewEntry(x, y, 8, 8);
-	if (!e) {
-		return g_stDlRec;
+	if (x >= kSTLayerW || y >= kSTLayerH || x <= -8 || y <= -8) {
+		return true;                 // nothing of it to draw
 	}
+	if (g_dlNext == g_dlEnd) {
+		ST_dlFull();
+		return false;
+	}
+	DlEntry *e = g_dlNext++;
+	dlPlace(e, (int16_t)x, (int16_t)y, 8, 8);
 	e->type = 1;
 	e->kind = 0;
 	e->data = src;
@@ -169,7 +161,7 @@ static inline bool hitsBlocks(const uint16_t *R, const DlEntry *e) {
 // every block that is. Entries to redraw are marked for ST_dlReplay.
 void ST_dlEnd(uint16_t *R, bool full) {
 	g_stDlRec = false;
-	if (!closeTokens()) {
+	if (!ST_sprTokensEnd()) {
 		full = true;                 // the colours moved under the frame's draws
 	}
 	DlEntry *C = g_dl[g_cur];
@@ -282,7 +274,7 @@ void ST_dlReplay() {
 // and the next frame starts from nothing
 void ST_dlEndFlushed() {
 	g_stDlRec = false;
-	closeTokens();
+	ST_sprTokensEnd();
 	g_flushed = false;
 	g_prevValid = false;
 }

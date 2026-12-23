@@ -216,7 +216,7 @@ build:
 tools/bench/verify.sh TAG [PREV]
 ```
 
-It hashes every frame against the reference run `ref` (no bakes and no
+It hashes every frame against the reference run `refh` (no bakes and no
 display list, `ab=24`), checks each replay's ending, checks after every
 frame that the screen shows the layer ("REPLAY screen" in the log: a
 hash of the layer cannot see a box the push left out), times the build
@@ -269,13 +269,17 @@ music.
 
 **Test a check before trusting it.** The cutscene frame hash used to
 rotate five bits a long and XOR: a row is 32 longs, so every row folded
-in alike, and a shape drawn a row too high over a plain background hashed
-the same. It is h * 33 + each long now, and `cref` was made again from
-r30 itself. Break the code on purpose (draw a row low, flip a bit of a
-copy) and see the check fail before relying on it. The screen checks
-were tried that way: a push one row short, in cutscenes and in play,
-left every frame hash the same and failed both (301 of the intro's 353
-pushes, 600 of l1r26's frames).
+in alike, and a shape drawn a row too high over a plain background
+hashed the same. It is h * 33 + each long now, and `cref` was made again
+from r30 itself. The replays' layer hash was the same rotate until
+December 2026; both are `ST_hashLongs` now, so the replays have a
+reference of their own for it, `refh`, made from the code before that
+change (`ref` is the old hash's). A character drawn a row low fails it.
+Break the code on purpose (draw a row low, flip a bit of a copy) and see
+the check fail before relying on it. The screen checks were tried that
+way: a push one row short, in cutscenes and in play, left every frame
+hash the same and failed both (301 of the intro's 353 pushes, 600 of
+l1r26's frames).
 
 **Profiling.** Load symbols made from `build/flashbak.elf`
 (`m68k-atari-mint-nm -n -C`, `::` turned into `__`, only `T`/`t`/`W`
@@ -384,21 +388,52 @@ frame on a plain ST: game logic about 27%, the sprite path (bakes, the
 display list, STDL's blits) about 32%, the copy to the screen about 5%,
 restoring blocks about 5.5%.
 
+**The December 2026 round** took another 10.4% off a plain ST
+(321,840ms to 288,505 over the ten replays, 20-51ms a frame) and
+9.6% (212,455ms to 192,135) off a Mega STE, every frame as before:
+- What one build needs is decided when it is compiled:
+  `Resource::_type` and `_bigEndianData` are constants under `ATARIST`,
+  and what draws or loads the DOS, PC-98, Mega Drive and Mac data is
+  `#ifndef ATARIST`. With the C++ runtime's unwinder and demangler left
+  out (`operator new` and `delete` and `__cxa_pure_virtual` of our own,
+  in `systemstub_atari.cpp`), `FLASHBAK.TOS` went from 580,735 bytes to
+  503,397 and `FBACK030.TOS` from 498,674 to 427,569. Speed: 2.9%.
+- `Game` and `Resource` keep their big arrays last, so that what play
+  reads is within the 32K a `(d16,An)` reaches from `this`; `pge_process`
+  is inlined into its loop, which walks the live objects by a bit each
+  (`pge_processLive`); collision slots are found by a hash of their
+  position (`_col_slotHead`); the ANI words are read as words, since an
+  even address is checked at the load; the bakes' trim scans are written
+  for 16 and 32 pixels, and a shifted copy is made two planes a long.
+  Together 7.2%. gcc's own rotate by 16 is 40 cycles: `swap32` is the
+  4-cycle `swap`.
+- A sprite asks `ST_prioBlocks` whether any of its blocks can hold
+  scenery in front of it before it looks at the priority plane, from a
+  map of the room's made a band at a time as it is asked for; and a
+  drawn sprite's display-list entry is made in 16-bit arithmetic. 0.4%.
+  A build that also looked at the plane found no block the map had
+  missed, over the ten replays.
+- About 160K more is free at a level's load on a 4MB machine (1,611K to
+  1,770K), and BSS is 12.7K less. The title's 70K buffer is taken only
+  while a 320-wide picture is up.
+- **gcc 13.3 -O2, tried:** 2.1% faster on a plain ST, no faster on the
+  030 build, 57K more library code. Not adopted.
+
 Each of these was measured and left for later:
 
 1. **Game logic, about 17% of a Death Tower frame in two functions**:
    `pge_process` 12% (with `pge_execute`, `pge_setupAnim` and
    `pge_setupOtherPieges` inlined into it, its only caller: -3.5% of a
    frame) and `col_preparePiegeState` 5% (with `col_getGridPos` inlined:
-   -1%). What is left there is upstream's interpreter itself: each object
-   rule's opcodes are called through member-function pointers, an
-   `ObjectOpcodeArgs` on the stack each, and the opcode handlers cannot be
-   inlined through that table. Turning the table into plain functions, or
-   the commonest opcodes into a switch, is the next step and a bigger one.
-   Single-caller helpers in hot loops are worth inlining first
-   (`prepareAnimsHelper` and `drawAnimBuffer` have several callers, so
-   inlining them copies them); the replays' end states catch any change in
-   behaviour.
+   -1%), before the December round. What is left there is upstream's
+   interpreter itself: each object rule's opcodes are called through
+   member-function pointers, an `ObjectOpcodeArgs` on the stack each,
+   and the opcode handlers cannot be inlined through that table. Turning
+   the table into plain functions, or the commonest opcodes into a
+   switch, is the next step and a bigger one. Single-caller helpers in
+   hot loops are worth inlining first (`prepareAnimsHelper` and
+   `drawAnimBuffer` have several callers, so inlining them copies them);
+   the replays' end states catch any change in behaviour.
 2. **A level's first room** takes 1.1-2.1s on a plain ST; a level's later
    rooms 0.4-0.95s, a room seen before about 65ms. In the first: the
    palette merge (`SystemStub_STDL::quantiseClusters`) about 600ms
@@ -414,9 +449,9 @@ Each of these was measured and left for later:
    cheap since October 2026 (the sprite lookup as a whole went 0.9%
    faster), so this is small now; a pointer from the base bake, checked
    against a per-segment flush count, would skip it.
-5. **BSS every machine pays** (2.5MB machines feel it): the display list
-   10K (`kDlMax` 160), the glyph cache 16K (pixels and row masks), the palette merge memo 9K,
-   the sprite pair tables 8K.
+5. **BSS every machine pays** (2.5MB machines feel it), 149K: the
+   display list 10K (`kDlMax` 160), the glyph cache 16K (pixels and row
+   masks), the palette merge memo 9K, the sprite pair tables 8K.
 6. **Monster bakes keyed on the load, not the monster**
    (`_stMonsterEpoch`): on a 2.5MB machine, where monsters share one
    buffer, two kinds alternating lose each other's bakes at every load.
@@ -1064,6 +1099,52 @@ longer wait, and a replay's frames went only from 23.15ms to 18.36
   (STDL's CPUCHK), so its frames in busy rooms were likely past the
   30Hz step as released. No `RS.LOG` from it has been set against
   these figures, and no Falcon has run it.
+
+**The December 2026 round** (Hatari as above, three pages; the ten
+replays, ms of work a frame, and their 31 room changes):
+
+| | TT | Falcon on VGA |
+|---|---|---|
+| As released (r40) | 9.87 | 19.59 |
+| STDL v1.42.2 | 10.06 | 19.96 |
+| The end of the round | 8.01 | 15.72 |
+| A room change, on average | 266ms to 96 | 541ms to 192 |
+
+- **The game logic is the ST's** ("The December 2026 round", above):
+  6.3% of a TT's work.
+- **A kept frame has the box its pixels are in** (`stChunkyBox`), and
+  only that is drawn, marked, and so restored and pushed; the
+  inventory's icon is a kept frame too, where it was decoded at every
+  draw (0.7ms of a Falcon's frame). `stDrawFrame` has the clipping once
+  for characters, pieces and icons. 14% of a Falcon's frame.
+- **Sprites are drawn four pixels at a time** (`drawSprite4`), the
+  68030 taking a long at any address; the experimental build does where
+  both addresses are even, and a byte at a time otherwise.
+- **Rooms are kept, as the ST build keeps them** (`g_roomCache`, both
+  builds'): going back to one takes a Falcon 35ms where it took 300-400.
+  It takes RAM only while 500K stays free (`kSTRoomCacheSpareK`), and
+  gives it back at a level's load.
+- **Room tiles and SGD scenery come out of a table** (`g_nibbles`): the
+  four planes' bytes make one long of eight nibbles, opened into two of
+  pixels. The first version read a table a nibble and a plane, ten
+  reads a byte: its loop was 400 bytes, outgrew the 68030's 256-byte
+  instruction cache, and a Falcon's jungle rooms took 1330ms against
+  940 with upstream's bit at a time. `sgdRows`'s loop is 240 bytes. The
+  RLE decoder is the ST's assembler. A Falcon's first jungle room now
+  takes 490ms.
+- **Correctness:** a build that drew every room of every level (419)
+  with upstream's loops and with these, and every sprite of seven
+  replays, found no pixel different. Every replay on a TT, and three on
+  a Falcon on VGA and on RGB, put up the page and colours of the code
+  before the round at every flip, and the add-on's check agreed at each,
+  the title's 65 included; five cutscenes drew every frame the same on
+  both machines, in 1% less work.
+- **The experimental build** gained most: l1r26 and l3start, cropped,
+  took 51.97 and 62.60ms a frame on a Mega STE and take 37.82 and
+  49.83.
+- **Left:** a display list, as the ST build has, would skip the sprites
+  that have not moved: a guess of 8-10% of a Falcon's frame. What
+  v1.42.2 costs a present (0.2ms a frame) was not looked into.
 
 **Testing it:**
 - Run Hatari's TT with `--mmu off`. With the MMU and the data cache

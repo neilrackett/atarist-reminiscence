@@ -21,14 +21,16 @@ static const bool kCalculateAudioPeak = false;
 Resource::Resource(FileSystem *fs, ResourceType ver, Language lang) {
 	memset(this, 0, sizeof(Resource));
 	_fs = fs;
+#ifndef ATARIST
 	_type = ver;
+	_bigEndianData = g_features->has_bigendian_data;
+#endif
 	_lang = lang;
 	_isDemo = false;
 	_archive = 0;
 	_aba = 0;
 	_mac = 0;
 	_paq = 0;
-	_bigEndianData = g_features->has_bigendian_data;
 	_readUint16 = g_features->has_bigendian_data ? READ_BE_UINT16 : READ_LE_UINT16;
 	_readUint32 = g_features->has_bigendian_data ? READ_BE_UINT32 : READ_LE_UINT32;
 	_scratchBuffer = (uint8_t *)malloc(kScratchBufferSize);
@@ -189,6 +191,7 @@ void Resource::freeLevelData() {
 	_numSfx = 0;
 }
 
+#ifndef ATARIST
 void Resource::load_DEM(const char *filename) {
 	free(_dem); _dem = 0;
 	_demLen = 0;
@@ -299,6 +302,7 @@ void Resource::load_FIB(const char *fileName) {
 		error("Cannot open '%s'", _entryName);
 	}
 }
+#endif
 
 static void normalizeSPL(SoundFx *sfx) {
 	static const int kGain = 2;
@@ -1219,6 +1223,16 @@ void Resource::load_ANI(File *f) {
 		error("Unable to allocate ANI buffer");
 	} else {
 		f->read(_ani, size);
+#ifdef ATARIST
+		// aniUint16 reads it a word at a time, and a 68000 stops at an
+		// odd address
+		const uint16_t *offs = (const uint16_t *)_ani;
+		for (int n = *offs++; --n >= 0; ) {
+			if (*offs++ & 1) {
+				error("Odd offset in the ANI data");
+			}
+		}
+#endif
 	}
 }
 
@@ -1914,6 +1928,28 @@ uint8_t *Resource::loadBankData(uint16_t num) {
 	return bankData;
 }
 
+// (~Resource calls it whatever the data)
+void Resource::MAC_unloadLevelData() {
+	free(_ani);
+	_ani = 0;
+	ObjectNode *prevNode = 0;
+	for (int i = 0; i < _numObjectNodes; ++i) {
+		if (prevNode != _objectNodesMap[i]) {
+			free(_objectNodesMap[i]);
+			prevNode = _objectNodesMap[i];
+		}
+	}
+	_numObjectNodes = 0;
+	free(_tbn);
+	_tbn = 0;
+	free(_str);
+	_str = 0;
+}
+
+// Fenced, here and in video.cpp and menu.cpp: what only the other
+// versions' data uses (see _type). Nothing calls it on the Ataris, and
+// nothing drops an unused function at the link; 13K in all.
+#ifndef ATARIST
 void Resource::PC98_loadLevelMap(int level) {
 	char name[32];
 	snprintf(name, sizeof(name), "LEVEL%d.PAQ", level + 1);
@@ -2138,23 +2174,6 @@ void Resource::MAC_loadTitleImage(int i, DecodeBuffer *buf) {
 		MAC_decodeImageData(ptr, 0, buf);
 		free(ptr);
 	}
-}
-
-void Resource::MAC_unloadLevelData() {
-	free(_ani);
-	_ani = 0;
-	ObjectNode *prevNode = 0;
-	for (int i = 0; i < _numObjectNodes; ++i) {
-		if (prevNode != _objectNodesMap[i]) {
-			free(_objectNodesMap[i]);
-			prevNode = _objectNodesMap[i];
-		}
-	}
-	_numObjectNodes = 0;
-	free(_tbn);
-	_tbn = 0;
-	free(_str);
-	_str = 0;
 }
 
 static const uint8_t _macLevelColorOffsets[] = { 24, 28, 36, 40, 44 }; // red palette: 32
@@ -2391,3 +2410,4 @@ void Resource::MAC_dumpVersion() {
 		offset += dumpPascalString(buf + offset, "Macintosh version: ");
 	}
 }
+#endif

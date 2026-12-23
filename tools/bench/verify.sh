@@ -11,7 +11,7 @@
 #    the time each room took to enter ("Room 45 (2055ms)" in RS.LOG).
 # A copy of the binary is kept as tmp/bench/bin/TAG.TOS for later runs.
 #
-#   REF      the reference tag (default ref)
+#   REF      the reference tag (default refh)
 #   MACHINE  Hatari machine (default st)
 #   SCENS    scenario names, space-separated (default: every one in SCEN)
 #   SCEN     where the scenarios live (default tmp/bench/scenarios)
@@ -20,13 +20,13 @@
 # The reference is a replay_hash run of the build that draws every
 # sprite from its source and redraws whole frames, made again after a
 # scenario is added or re-recorded:
-#   CFG="ab=24;replay_hash=true" tools/bench/replay.sh ref st <scenarios>
+#   CFG="ab=24;replay_hash=true" tools/bench/replay.sh refh st <scenarios>
 # Exits non-zero when a scenario's pictures or ending differ.
 set -u
 TAG=$1; PREV=${2:-}
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO"
-REF=${REF:-ref}
+REF=${REF:-refh}
 M=${MACHINE:-st}
 SCEN=${SCEN:-tmp/bench/scenarios}
 SCENS=${SCENS:-$(ls "$SCEN")}

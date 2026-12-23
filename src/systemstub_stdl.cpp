@@ -5,23 +5,14 @@
  *
  * Atari ST platform layer built on STDL.
  *
- * The engine renders into a 256x224 chunky 8bpp layer with a
- * 256-entry logical palette and hands us dirty strips through
- * copyRect(). The ST is 320x200, 4 bitplanes, 16 colours, so this
- * stub does three jobs the engine knows nothing about:
+ * The engine draws into a 256x224 planar layer (video_st.cpp), its
+ * colours already mapped to the hardware's 16 (st_palette.cpp), and
+ * hands us boxes of it through copyRectPlanar(). The screen is 320x200,
+ * so this stub fits 224 rows to it - every eleventh dropped, a window of
+ * 200, or a border opened (_mode) - and centres 256 pixels in 320.
  *
- *  - palette reduction: the 256 logical entries (in practice ~2-3
- *    distinct 16-colour Amiga palettes at a time) are quantised to
- *    the 16 hardware registers, with a remap table applied during
- *    conversion. Pure brightness changes (fades) reuse the previous
- *    mapping and only rewrite the registers.
- *  - chunky-to-planar: dirty regions are converted straight into
- *    screen RAM. A shadow copy of the chunky frame lets us skip
- *    16-pixel groups that did not change, which is what makes the
- *    engine's full-frame cutscene blits affordable.
- *  - vertical squash: 224 source lines into 200 display lines by
- *    dropping every 28th/9th line pair (25-of-28 mapping). The game
- *    area is centred horizontally (256 -> +32px, group aligned).
+ * The title alone comes as a chunky picture, 320 wide, through
+ * copyRect(), and is converted on the way to the screen.
  */
 
 extern "C" {
@@ -66,7 +57,7 @@ struct SystemStub_STDL : SystemStub_Atari, STPalette {
 	STDL_Colour _hwShown[16];  // what the registers were last given
 	int _srcW, _srcH;
 	int _xOffset;           // horizontal centring, pixels (multiple of 16)
-	uint8_t *_shadow;       // last converted chunky frame
+	uint8_t *_shadow;       // the title's last converted chunky picture, 0 in play
 	bool _shadowValid;
 	uint8_t _yMap[kMaxSrcH];   // source line -> screen line
 	uint16_t _yOff[kMaxSrcH];  // _yMap * the screen stride, see rowOffsets
@@ -312,7 +303,7 @@ void SystemStub_STDL::init(const char *title, int w, int h, bool fullscreen, int
 	if (!_screen) {
 		error("STDL_SetVideoMode failed");
 	}
-	_shadow =(uint8_t *)malloc(kMaxSrcW * kMaxSrcH);
+	_shadow = 0;
 	_shadowValid = false;
 	_fillTop = kFillScreensTop;
 	_fillTopGame = kFillGameTop;
@@ -338,8 +329,6 @@ void SystemStub_STDL::init(const char *title, int w, int h, bool fullscreen, int
 }
 
 void SystemStub_STDL::destroy() {
-	free(_shadow);
-	_shadow = 0;
 	if (_ovscOpen) {
 		// Close the borders before quitting rather than leaving it to
 		// STDL_Quit's teardown. Both end by reseeding the Shifter's
@@ -364,6 +353,18 @@ void SystemStub_STDL::setScreenSize(int w, int h) {
 		h = kMaxSrcH;
 	}
 	if (w != _srcW || h != _srcH) {
+		// Only the 320-pixel pictures (the title, the splash) come as
+		// chunky pixels; play and cutscenes push planes. So the copy
+		// convertRegion compares with is there for them alone: it is
+		// 70K, two rooms of the room cache. From GEMDOS, which has it
+		// back whole before a level's data is laid out.
+		if (_shadow) {
+			Mfree(_shadow);
+			_shadow = 0;
+		}
+		if (w == kMaxSrcW) {
+			_shadow = (uint8_t *)Malloc(kMaxSrcW * kMaxSrcH);
+		}
 		_srcW = w;
 		_srcH = h;
 		_xOffset = ((320 - w) / 2) & ~15;
@@ -611,14 +612,6 @@ void SystemStub_STDL::getPaletteEntry(int i, Color *c) {
 	*c = _pal[i];
 }
 
-bool ST_rowVisible(int y) {
-	if (y < 0 || y >= kMaxSrcH) {
-		return false;
-	}
-	return g_stub->_yDrop[y] == 0;
-}
-
-
 // the registers' sixteen colours, and what they were given kept for
 // ST_hwPaletteHash
 void SystemStub_STDL::setHwColours(const STDL_Colour *c) {
@@ -700,7 +693,8 @@ static inline void storePlanes(uint16_t *dst, uint32_t hi, uint32_t lo) {
 // Convert a chunky region to the planar screen. x/w are widened to
 // 16-pixel group boundaries (buf is the whole layer, so neighbouring
 // pixels are always available). With useShadow, groups whose 16
-// source bytes match the shadow copy are skipped.
+// source bytes match the shadow copy are skipped. With no shadow (not
+// enough RAM for one) every group is converted.
 void SystemStub_STDL::convertRegion(int x, int y, int w, int h, const uint8_t *buf, int pitch, bool useShadow) {
 	int x0 = x & ~15;
 	int x1 = (x + w + 15) & ~15;
@@ -724,23 +718,24 @@ void SystemStub_STDL::convertRegion(int x, int y, int w, int h, const uint8_t *b
 			continue;
 		}
 		const uint8_t *src = buf + sy * pitch + x0;
-		uint32_t *sh = (uint32_t *)(_shadow + sy * kMaxSrcW + x0);
+		uint32_t *sh = _shadow ? (uint32_t *)(_shadow + sy * kMaxSrcW + x0) : 0;
 		uint16_t *dst = (uint16_t *)(_screen->pixels + _yOff[sy] + ((x0 + _xOffset) >> 4) * 8);
 		for (int g = 0; g < groups; ++g) {
 			const uint32_t *s32 = (const uint32_t *)src;
-			if (useShadow) {
-				if (sh[0] == s32[0] && sh[1] == s32[1] && sh[2] == s32[2] && sh[3] == s32[3]) {
+			const uint32_t w0 = s32[0];
+			if (sh) {
+				if (useShadow && sh[0] == w0 && sh[1] == s32[1] && sh[2] == s32[2] && sh[3] == s32[3]) {
 					src += 16;
 					sh += 4;
 					dst += 4;
 					continue;
 				}
+				sh[0] = w0;
+				sh[1] = s32[1];
+				sh[2] = s32[2];
+				sh[3] = s32[3];
+				sh += 4;
 			}
-			const uint32_t w0 = s32[0];
-			sh[0] = w0;
-			sh[1] = s32[1];
-			sh[2] = s32[2];
-			sh[3] = s32[3];
 			uint32_t hi, lo;
 			if (w0 == s32[1] && w0 == s32[2] && w0 == s32[3] && ((w0 << 8) | (w0 >> 24)) == w0) {
 				// sixteen pixels of one colour (a black clear, the
@@ -757,7 +752,6 @@ void SystemStub_STDL::convertRegion(int x, int y, int w, int h, const uint8_t *b
 			}
 			storePlanes(dst, hi, lo);
 			src += 16;
-			sh += 4;
 			dst += 4;
 		}
 	}
@@ -780,7 +774,7 @@ void SystemStub_STDL::copyRect(int x, int y, int w, int h, const uint8_t *buf, i
 	const bool full = (x == 0 && y == 0 && w == _srcW && h == _srcH);
 	convertRegion(x, y, w, h, buf, pitch, _shadowValid);
 	if (full) {
-		_shadowValid = true;
+		_shadowValid = _shadow != 0;
 	}
 }
 

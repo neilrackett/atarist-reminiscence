@@ -155,7 +155,7 @@ void Game::pge_loadForCurrentLevel(uint16_t idx) {
 #define PGE_INLINE
 #endif
 
-void Game::pge_process(LivePGE *pge) {
+PGE_INLINE void Game::pge_process(LivePGE *pge) {
 	debug(DBG_PGE, "Game::pge_process() pge_num=%ld", pge - &_pgeLive[0]);
 	_pge_playAnimSound = true;
 	_pge_currentPiegeFacingDir = (pge->flags & 1) != 0;
@@ -165,7 +165,7 @@ void Game::pge_process(LivePGE *pge) {
 		pge_messageAck(pge, le);
 	}
 	const uint8_t *anim_data = _res.getAniData(pge->obj_type);
-	if (_res.readUint16(anim_data) <= pge->anim_seq) {
+	if (_res.aniUint16(anim_data) <= pge->anim_seq) {
 		const InitPGE *init_pge = pge->init_PGE;
 		assert(init_pge->obj_node_number < _res._numObjectNodes);
 		ObjectNode *on = _res._objectNodesMap[init_pge->obj_node_number];
@@ -208,6 +208,44 @@ void Game::pge_process(LivePGE *pge) {
 	pge_clearMessages(pge->index);
 }
 
+// every live object's script, one step
+void Game::pge_processLive() {
+#ifdef ATARIST
+	// only the slots in use, the byte read again after each object
+	// (see pge_firstLive)
+	const int pgeNum = _res._pgeNum;
+	for (int b = 0; b < pgeNum; b += 8) {
+		unsigned bits = _pge_liveBits[b >> 3];
+		while (bits) {
+			const int k = pge_firstLive(bits);
+			if (b + k >= pgeNum) {
+				break;
+			}
+			LivePGE *pge = _pge_liveTable2[b + k];
+			if (pge) {
+				_col_currentPiegeGridPosY = gridRow36(pge->pos_y) & ~1;
+				_col_currentPiegeGridPosX = (pge->pos_x + 8) >> 4;
+				pge_process(pge);
+			}
+			bits = _pge_liveBits[b >> 3] & (0x7F >> k);
+		}
+	}
+#else
+	// walking pointer and a counter in registers, as pge_prepare
+	// does: indexed over a member count, gcc 4.6 reloads both the
+	// table address and the count every iteration
+	LivePGE **p = _pge_liveTable2;
+	for (int n = _res._pgeNum; --n >= 0; ++p) {
+		LivePGE *pge = *p;
+		if (pge) {
+			_col_currentPiegeGridPosY = (pge->pos_y / 36) & ~1;
+			_col_currentPiegeGridPosX = (pge->pos_x + 8) >> 4;
+			pge_process(pge);
+		}
+	}
+#endif
+}
+
 void Game::pge_messageAck(LivePGE *pge, MessagePGE *le) {
 	const InitPGE *init_pge = pge->init_PGE;
 	assert(init_pge->obj_node_number < _res._numObjectNodes);
@@ -247,11 +285,11 @@ void Game::pge_messageAck(LivePGE *pge, MessagePGE *le) {
 
 set_anim:
 	const uint8_t *anim_data = _res.getAniData(pge->obj_type);
-	uint8_t _dh = _res.readUint16(anim_data);
+	uint8_t _dh = _res.aniUint16(anim_data);
 	uint8_t _dl = pge->anim_seq;
 	const uint8_t *anim_frame = anim_data + 6 + _dl * 4;
 	while (_dh > _dl) {
-		if (_res.readUint16(anim_frame) != 0xFFFF) {
+		if (_res.aniUint16(anim_frame) != 0xFFFF) {
 			if (_pge_currentPiegeFacingDir) {
 				pge->pos_x -= (int8_t)anim_frame[2];
 			} else {
@@ -286,12 +324,13 @@ void Game::pge_playAnimSound(LivePGE *pge, uint16_t arg2) {
 PGE_INLINE void Game::pge_setupAnim(LivePGE *pge) {
 	debug(DBG_PGE, "Game::pge_setupAnim() pgeNum=%ld", pge - &_pgeLive[0]);
 	const uint8_t *anim_data = _res.getAniData(pge->obj_type);
-	if (_res.readUint16(anim_data) < pge->anim_seq) {
+	if (_res.aniUint16(anim_data) < pge->anim_seq) {
 		pge->anim_seq = 0;
 	}
 	const uint8_t *anim_frame = anim_data + 6 + pge->anim_seq * 4;
-	if (_res.readUint16(anim_frame) != 0xFFFF) {
-		uint16_t fl = _res.readUint16(anim_frame);
+	const uint16_t frame = _res.aniUint16(anim_frame);
+	if (frame != 0xFFFF) {
+		uint16_t fl = frame;
 		if (pge->flags & 1) {
 			fl ^= 0x8000;
 			pge->pos_x -= (int8_t)anim_frame[2];
@@ -304,10 +343,10 @@ PGE_INLINE void Game::pge_setupAnim(LivePGE *pge) {
 			pge->flags |= 2;
 		}
 		pge->flags &= ~8;
-		if (_res.readUint16(anim_data + 4) & 0xFFFF) {
+		if (_res.aniUint16(anim_data + 4) & 0xFFFF) {
 			pge->flags |= 8;
 		}
-		pge->anim_number = _res.readUint16(anim_frame) & 0x7FFF;
+		pge->anim_number = frame & 0x7FFF;
 	}
 }
 
@@ -457,12 +496,12 @@ void Game::pge_prepare() {
 
 void Game::pge_setupDefaultAnim(LivePGE *pge) {
 	const uint8_t *anim_data = _res.getAniData(pge->obj_type);
-	if (1 || pge->anim_seq < _res.readUint16(anim_data)) { /* matches disassembly but should probably be >= */
+	if (1 || pge->anim_seq < _res.aniUint16(anim_data)) { /* matches disassembly but should probably be >= */
 		pge->anim_seq = 0;
 	}
 	const uint8_t *anim_frame = anim_data + 6 + pge->anim_seq * 4;
-	if (_res.readUint16(anim_frame) != 0xFFFF) {
-		uint16_t f = _res.readUint16(anim_data);
+	if (_res.aniUint16(anim_frame) != 0xFFFF) {
+		uint16_t f = _res.aniUint16(anim_data);
 		if (pge->flags & 1) {
 			f ^= 0x8000;
 		}
@@ -471,10 +510,10 @@ void Game::pge_setupDefaultAnim(LivePGE *pge) {
 			pge->flags |= 2;
 		}
 		pge->flags &= ~8;
-		if (_res.readUint16(anim_data + 4) & 0xFFFF) {
+		if (_res.aniUint16(anim_data + 4) & 0xFFFF) {
 			pge->flags |= 8;
 		}
-		pge->anim_number = _res.readUint16(anim_frame) & 0x7FFF;
+		pge->anim_number = _res.aniUint16(anim_frame) & 0x7FFF;
 		debug(DBG_PGE, "Game::pge_setupDefaultAnim() pgeNum=%ld pge->flags=0x%X pge->anim_number=0x%X pge->anim_seq=0x%X", pge - &_pgeLive[0], pge->flags, pge->anim_number, pge->anim_seq);
 	}
 }
@@ -557,7 +596,9 @@ PGE_INLINE void Game::pge_setupOtherPieges(LivePGE *pge, const InitPGE *init_pge
 			}
 		}
 	}
-	pge_addToCurrentRoomList(pge, _pge_currentPiegeRoom);
+	if (_pge_currentPiegeRoom != pge->room_location) {
+		pge_addToCurrentRoomList(pge, _pge_currentPiegeRoom);
+	}
 }
 
 void Game::pge_addToCurrentRoomList(LivePGE *pge, uint8_t room) {

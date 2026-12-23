@@ -69,12 +69,6 @@ struct Game {
 	static const uint8_t _protectionCodeDataAmiga[];
 	static const uint8_t _protectionPal[];
 
-	Cutscene _cut;
-	Menu _menu;
-	Mixer _mix;
-	Resource _res;
-	SeqPlayer _seq;
-	Video _vid;
 	SystemStub *_stub;
 	FileSystem *_fs;
 	const char *_savePath;
@@ -120,7 +114,6 @@ struct Game {
 	int stNextStep();
 	int ST_livePges() const;   // objects the logic steps, for log_fps
 	void ST_drawCharacterBaked(const uint8_t *dataPtr, int16_t x, int16_t y, uint8_t a, uint8_t b, uint8_t flags);
-	void ST_decodeIcon(uint8_t iconNum, uint8_t *buf);
 	// ST: record=N keeps the input of a session started from a title
 	// Load, one byte per inp_update in the demos' keymask, and writes
 	// it to RECnn.DEM; replay=N plays one back with no pacing and logs
@@ -183,6 +176,7 @@ struct Game {
 	uint32_t _stIconPatch[16 * 5];
 	void ST_placeIcon();
 #endif
+	void decodeIconAmiga(uint8_t iconNum, uint8_t *buf);
 	void drawIcon(uint8_t iconNum, int16_t x, int16_t y, uint8_t colMask, uint8_t *layer = 0);
 	void drawCurrentInventoryItem();
 	void printLevelCode();
@@ -271,6 +265,7 @@ struct Game {
 	void pge_clearMessages(uint8_t pge_index);
 	int pge_hasMessageData(LivePGE *pge, uint16_t msg_num, uint16_t counter) const;
 	void pge_loadForCurrentLevel(uint16_t idx);
+	void pge_processLive();
 	void pge_process(LivePGE *pge);
 	void pge_messageAck(LivePGE *pge, MessagePGE *le);
 	void pge_playAnimSound(LivePGE *pge, uint16_t arg2);
@@ -444,9 +439,12 @@ struct Game {
 	// collision
 	CollisionSlot _col_slots[256];
 	uint8_t _col_curPos;
+	// _col_slotsTable by the low bits of the slot's position (0xFF ends a
+	// chain): every object's every square is looked up in it, and going
+	// through all of it for each grew with the square of the objects
+	uint8_t _col_slotHead[64], _col_slotNext[256];
 	CollisionSlot *_col_slotsTable[256];
 	CollisionSlot *_col_curSlot;
-	CollisionSlot2 _col_slots2[256];
 	CollisionSlot2 *_col_slots2Cur;
 	CollisionSlot2 *_col_slots2Next;
 	uint8_t _col_activeCollisionSlots[0x30 * 3]; // left, current, right
@@ -498,6 +496,20 @@ struct Game {
 	void clearStateRewind();
 	bool saveStateRewind();
 	bool loadStateRewind();
+
+	// The big members last. A 68000 reaches 32K from `this` in an
+	// instruction's own offset; behind Resource, 96K of it, every one of
+	// the logic's variables above took a move.l and an index as well, 16
+	// cycles more, and a 68030 a longer address to fetch, 420 of them a
+	// frame. Resource keeps its own biggest arrays at its end for the
+	// same reason.
+	Cutscene _cut;
+	Menu _menu;
+	Mixer _mix;
+	Resource _res;
+	SeqPlayer _seq;
+	Video _vid;
+	CollisionSlot2 _col_slots2[256];
 };
 
 #endif // GAME_H__

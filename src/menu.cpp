@@ -101,6 +101,9 @@ void Menu::drawString2Px(const char *str, int16_t yPx, int16_t x) {
 	_vid->markBlockAsDirty(x * w, yPx, len * w, h, _vid->_layerScale);
 }
 
+// the other versions' title menu: the Amiga's is
+// Game::displayTitleScreenAmiga (see Resource::MAC_unloadLevelData)
+#ifndef ATARIST
 void Menu::loadPicture(const char *prefix) {
 	debug(DBG_MENU, "Menu::loadPicture('%s')", prefix);
 	if (_res->isMac()) {
@@ -597,6 +600,7 @@ void Menu::handleTitleScreen() {
 		_stub->processEvents();
 	}
 }
+#endif
 
 const char *Menu::getLevelPassword(int level, int skill) const {
 	switch (_res->_type) {

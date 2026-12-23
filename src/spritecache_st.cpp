@@ -415,14 +415,10 @@ static inline __attribute__((always_inline)) Rec *findRec(const void *key, uint3
 
 static STDL_Surface *g_scratch;
 
-// the source pointer and pitch STDL_BlitIndexed8 wants for a whole
-// sprite: a flipped one is read from its last column backwards
-static const uint8_t *chunkySource(const uint8_t *buf, int w, int h, unsigned flags, int *pitch) {
-	*pitch = (flags & kSTSpriteColMajor) ? h : w;
-	if (flags & kSTSpriteXflip) {
-		buf += (flags & kSTSpriteColMajor) ? h * (w - 1) : (w - 1);
-	}
-	return buf;
+// where STDL_BlitIndexed8 starts reading a whole sprite: a flipped one
+// goes from its last column backwards
+static const uint8_t *chunkySource(const uint8_t *buf, int w, unsigned flags) {
+	return (flags & kSTSpriteXflip) ? buf + w - 1 : buf;
 }
 
 static Rec *bakeChunky(const void *key, uint32_t ident, uint16_t tag, int kind, int w, int h, uint8_t colMask, unsigned flags, uint16_t bucket) {
@@ -453,9 +449,8 @@ static Rec *bakeChunky(const void *key, uint32_t ident, uint16_t tag, int kind, 
 	g_scratch->clip.h = (uint16_t)h;
 	uint8_t map16[16];
 	ST_buildMap16(colMask, map16);
-	int pitch;
-	const uint8_t *src = chunkySource(g_chunky, w, h, flags, &pitch);
-	STDL_BlitIndexed8(g_scratch, src, pitch, 0, 0, w, h, map16, ST_i8Flags(flags));
+	STDL_BlitIndexed8(g_scratch, chunkySource(g_chunky, w, flags), w, 0, 0, w, h, map16,
+		(flags & kSTSpriteXflip) ? STDL_I8_XFLIP : 0);
 	// Trim: a mask word of 0xFFFF is sixteen pixels that draw nothing,
 	// and rows and columns of them sit around most frames. Only what is
 	// drawn is kept, which costs the blit nothing for them afterwards
@@ -710,6 +705,30 @@ BU_LOADS_F BU_PACK("0", "bu11", "bu12")
 #undef BU_LOADS_F
 #undef BU_PACK
 
+// The rows of four planes with anything in them, y0 to y1, and an OR of
+// all of them, a row a T: a character's frame and most pieces are 16 or
+// 32 wide, and a byte at a time this was 72 cycles a unit and 188 a row,
+// 1% of a fight's frame.
+template <typename T> static T trimRows(const uint8_t *planes, int planeSize, int h, int *y0, int *y1) {
+	const T *a = (const T *)planes, *b = (const T *)(planes + planeSize);
+	const T *c = (const T *)(planes + 2 * planeSize), *d = (const T *)(planes + 3 * planeSize);
+	T all = 0;
+	int first = -1, end = -1;
+	for (int r = 0; r < h; ++r) {
+		const T v = *a++ | *b++ | *c++ | *d++;
+		if (v) {
+			if (first < 0) {
+				first = r;
+			}
+			end = r;
+			all |= v;
+		}
+	}
+	*y0 = first;
+	*y1 = end;
+	return all;
+}
+
 static Rec *bakePlanar(const void *key, uint32_t ident, uint16_t tag, int kind, int w, int h, uint8_t colMask, unsigned flags, uint16_t bucket) {
 	uint8_t *planes = g_chunky;                       // four planes fit where a chunky frame would
 	if (!g_decode(g_decodeCtx, kind, (const uint8_t *)key, w, h, planes, true)) {
@@ -721,9 +740,13 @@ static Rec *bakePlanar(const void *key, uint32_t ident, uint16_t tag, int kind, 
 	// What is drawn at all: the rows with anything in them, and an OR of
 	// every row per unit for the columns. One pass, no compares per unit.
 	int y0 = -1, y1 = -1;
-	uint8_t colOr[kMaxG * 2];
+	uint8_t colOr[kMaxG * 2] __attribute__((aligned(2)));
 	memset(colOr, 0, sizeof(colOr));
-	{
+	if (n == 2) {
+		*(uint16_t *)colOr = trimRows<uint16_t>(planes, planeSize, h, &y0, &y1);
+	} else if (n == 4) {
+		*(uint32_t *)colOr = trimRows<uint32_t>(planes, planeSize, h, &y0, &y1);
+	} else {
 		const uint8_t *q0 = planes, *q1 = q0 + planeSize, *q2 = q1 + planeSize, *q3 = q2 + planeSize;
 		for (int r = 0; r < h; ++r) {
 			uint8_t rowOr = 0;
@@ -780,7 +803,7 @@ static Rec *bakePlanar(const void *key, uint32_t ident, uint16_t tag, int kind, 
 }
 
 static Rec *bake(const void *key, uint32_t ident, uint16_t tag, int kind, int w, int h, uint8_t colMask, unsigned flags, uint16_t bucket) {
-	if (!(flags & kSTSpriteColMajor) && kind != kSprKindIcon && !(g_options.ab & kAbChunkyBake)) {
+	if (kind != kSprKindIcon && !(g_options.ab & kAbChunkyBake)) {
 		Rec *r = bakePlanar(key, ident, tag, kind, w, h, colMask, flags, bucket);
 		if (r) {
 			return r;
@@ -793,9 +816,27 @@ static Rec *bake(const void *key, uint32_t ident, uint16_t tag, int kind, int w,
 // group wider so the pixels pushed out of the last group have somewhere
 // to land: drawn from that, a sprite that stays put lands on a group
 // boundary and the blit skips the shift chain (~120 cycles a group-row).
-// Output pixel i of group g is source pixel 16g + i - phase, the top of
-// a 32-bit window over the two neighbouring source words.
-static Rec *buildShifted(Rec *base, int phase, uint16_t tag, uint16_t bucket) {
+//
+// Two planes a long: rotated right by the phase, each word holds its own
+// pixels moved along and, in the top bits, the ones the other plane
+// pushed out. Those are this group's when the halves are swapped, and the
+// next group's to take, so nothing at either end is a special case. A
+// word at a time through a 32-bit window it took 1,155 cycles a row.
+static inline uint32_t ror32(uint32_t v, unsigned n) {
+	return (v >> n) | (v << (32 - n));
+}
+
+static inline uint32_t swap32(uint32_t v) {
+#ifdef __m68k__
+	__asm__("swap %0" : "+d"(v));      // gcc 4.6 rotates by 16: 40 cycles for 4
+	return v;
+#else
+	return (v >> 16) | (v << 16);
+#endif
+}
+
+// not inlined: its loops want every register
+static __attribute__((noinline)) Rec *buildShifted(Rec *base, int phase, uint16_t tag, uint16_t bucket) {
 	const int sg = base->useG + 1;
 	const int rows = base->useH;
 	Rec *s = newRec(base->key, base->ident, tag, base->w, base->h, base->offG, sg, base->offY, rows, base->seg, bucket);
@@ -803,37 +844,42 @@ static Rec *buildShifted(Rec *base, int phase, uint16_t tag, uint16_t bucket) {
 		++g_stPerf.shRefused;
 		return 0;
 	}
-	const int last = base->useG;
-	const uint16_t *sp = recPlanes(base);
-	const uint16_t *sm = recMask(base);
-	uint16_t *dp = recPlanes(s);
-	uint16_t *dm = recMask(s);
-	// The first group has nothing on its left and the last nothing on its
-	// right, so they are done apart and the groups between test nothing:
-	// a test for each neighbour on every plane word cost more than the
-	// shift.
-	for (int row = rows; --row >= 0; ) {
-		const uint16_t *a = sp;
-		const uint16_t *am = sm;
-		*dp++ = (uint16_t)(a[0] >> phase);
-		*dp++ = (uint16_t)(a[1] >> phase);
-		*dp++ = (uint16_t)(a[2] >> phase);
-		*dp++ = (uint16_t)(a[3] >> phase);
-		*dm++ = (uint16_t)((0xFFFF0000UL | am[0]) >> phase);
-		for (int g = last - 1; --g >= 0; a += 4, ++am) {
-			*dp++ = (uint16_t)((((uint32_t)a[0] << 16) | a[4]) >> phase);
-			*dp++ = (uint16_t)((((uint32_t)a[1] << 16) | a[5]) >> phase);
-			*dp++ = (uint16_t)((((uint32_t)a[2] << 16) | a[6]) >> phase);
-			*dp++ = (uint16_t)((((uint32_t)a[3] << 16) | a[7]) >> phase);
-			*dm++ = (uint16_t)((((uint32_t)am[0] << 16) | am[1]) >> phase);
+	const int groups = base->useG;
+	const uint16_t keep16 = (uint16_t)(0xFFFFu >> phase);      // a word's own pixels
+	const uint32_t keep = ((uint32_t)keep16 << 16) | keep16;
+	{
+		const uint32_t *a = (const uint32_t *)recPlanes(base);
+		uint32_t *d = (uint32_t *)recPlanes(s);
+		const uint32_t push = ~keep;
+		for (int row = rows; --row >= 0; ) {
+			uint32_t c0 = 0, c1 = 0;                       // from the group before
+			for (int g = groups; --g >= 0; ) {
+				uint32_t v = ror32(*a++, phase);
+				*d++ = (v & keep) | c0;
+				c0 = swap32(v) & push;
+				v = ror32(*a++, phase);
+				*d++ = (v & keep) | c1;
+				c1 = swap32(v) & push;
+			}
+			*d++ = c0;
+			*d++ = c1;
 		}
-		*dp++ = (uint16_t)(((uint32_t)a[0] << 16) >> phase);
-		*dp++ = (uint16_t)(((uint32_t)a[1] << 16) >> phase);
-		*dp++ = (uint16_t)(((uint32_t)a[2] << 16) >> phase);
-		*dp++ = (uint16_t)(((uint32_t)a[3] << 16) >> phase);
-		*dm++ = (uint16_t)((((uint32_t)am[0] << 16) | 0xFFFF) >> phase);
-		sp += last * 4;
-		sm += last;
+	}
+	{
+		// the mask: a bit set where the destination is kept, as it is
+		// off both ends
+		const uint16_t *a = recMask(base);
+		uint16_t *d = recMask(s);
+		const int up = 16 - phase;
+		for (int row = rows; --row >= 0; ) {
+			uint16_t c0 = (uint16_t)~keep16;
+			for (int g = groups; --g >= 0; ) {
+				const uint16_t v = *a++;
+				*d++ = (uint16_t)((v >> phase) | c0);
+				c0 = (uint16_t)(v << up);
+			}
+			*d++ = (uint16_t)(c0 | keep16);
+		}
 	}
 	++g_stPerf.shBuilds;
 	return s;
@@ -882,12 +928,17 @@ template <int N> static uint16_t orPrio(const uint16_t *row, int h) {
 // Conrad or an enemy: the check is a few hundred word reads, where the
 // UNDER blit is STDL's per-pixel CPU route - 4.9ms a character on an
 // STE, measured, against the BLiTTER or the aligned copy without it.
+// Most of the time there is none in the blocks it covers either
+// (ST_prioBlocks), which says so without reading the plane.
 static bool prioUnder(const uint8_t *layer, int g0, int g1, int y0, int y1) {
 	if (y0 < 0) y0 = 0;
 	if (y1 > kSTLayerH) y1 = kSTLayerH;
 	if (g0 < 0) g0 = 0;
 	if (g1 > kSTLayerW / 16 - 1) g1 = kSTLayerW / 16 - 1;
 	if (y0 >= y1 || g0 > g1) {
+		return false;
+	}
+	if (!ST_prioBlocks(layer, g0, g1, y0 >> 3, (y1 - 1) >> 3)) {
 		return false;
 	}
 	const uint16_t *row = (const uint16_t *)(layer + kSTPlaneBytes + y0 * kSTPrioRowBytes) + g0;
@@ -1010,10 +1061,8 @@ static void drawChunky(uint8_t *layer, int kind, const uint8_t *data, int w, int
 	g_decode(g_decodeCtx, kind, data, w, h, g_chunky, false);
 	uint8_t map16[16];
 	ST_buildMap16(colMask, map16);
-	int pitch;
-	const uint8_t *src = chunkySource(g_chunky, w, h, flags, &pitch);
 	++g_stPerf.chunky;
-	ST_drawSprite(layer, src, pitch, x, y, w, h, map16, flags, setPrio);
+	ST_drawSprite(layer, chunkySource(g_chunky, w, flags), w, x, y, w, h, map16, flags, setPrio);
 }
 
 // the draw itself, apart from the front below: most calls only write
@@ -1025,7 +1074,7 @@ static __attribute__((noinline)) void sprDrawNow(uint8_t *layer, int kind, const
 		drawChunky(layer, kind, data, w, h, x, y, colMask, flags, setPrio);
 		return;
 	}
-	const uint16_t tag = (uint16_t)((palToken(colMask) << 8) | (flags & (kSTSpriteXflip | kSTSpriteColMajor)));
+	const uint16_t tag = (uint16_t)((palToken(colMask) << 8) | (flags & kSTSpriteXflip));
 	uint16_t b;
 	Rec *r = findRec(data, ident, tag, (uint8_t)w, (uint8_t)h, &b);
 	if (r) {
@@ -1042,41 +1091,36 @@ static __attribute__((noinline)) void sprDrawNow(uint8_t *layer, int kind, const
 	blitRec(layer, r, x, y, (flags & kSTSpriteRespectPrio) != 0, setPrio);
 }
 
-// The sprite written into the display list rather than drawn: false when
-// the list took it no further (full, and drawn there and then), so the
-// caller draws it. The tokens are fixed at the frame's first entry: the
-// logic, which runs first, may move the colours.
-static inline __attribute__((always_inline)) bool dlAddSprite(int kind, const uint8_t *data, uint32_t ident, int w, int h, int x, int y,
-                    uint8_t colMask, unsigned flags, bool setPrio) {
-	DlEntry *e = dlNewEntry(x, y, w, h);
-	if (!e) {
-		return g_stDlRec;
-	}
-	e->type = 0;
-	e->kind = (uint8_t)kind;
-	e->data = data;
-	e->ident = ident;
-	e->w = (uint8_t)w;
-	e->h = (uint8_t)h;
-	e->colMask = colMask;
-	if (!g_dlTokOpen) {
-		g_dlTokOpen = true;
-		ST_sprTokensBegin();
-	}
-	e->token = palToken(colMask);
-	e->flags = (uint8_t)flags;
-	e->setPrio = setPrio ? 1 : 0;
-	e->hash = dlEntryHash(e);
-	return true;
-}
-
+// In play a sprite is written into the display list rather than drawn.
+// The tokens are fixed at the frame's first entry: the logic, which runs
+// first, may move the colours.
 void ST_sprDraw(uint8_t *layer, int kind, const uint8_t *data, uint32_t ident, int w, int h,
                 int x, int y, uint8_t colMask, unsigned flags, bool setPrio) {
 	if (w <= 0 || h <= 0 || x >= kSTLayerW || y >= kSTLayerH || x + w <= 0 || y + h <= 0) {
 		return;
 	}
-	if (ST_dlRecording(layer) && dlAddSprite(kind, data, ident, w, h, x, y, colMask, flags, setPrio)) {
-		return;
+	if (ST_dlRecording(layer)) {
+		DlEntry *e = g_dlNext;
+		if (e != g_dlEnd) {
+			g_dlNext = e + 1;
+			dlPlace(e, (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h);
+			e->type = 0;
+			e->kind = (uint8_t)kind;
+			e->data = data;
+			e->ident = ident;
+			e->w = (uint8_t)w;
+			e->h = (uint8_t)h;
+			e->colMask = colMask;
+			e->flags = (uint8_t)flags;
+			e->setPrio = setPrio ? 1 : 0;
+			if (!g_tokFrozen) {
+				ST_sprTokensBegin();
+			}
+			e->token = palToken(colMask);
+			e->hash = dlEntryHash(e);
+			return;
+		}
+		ST_dlFull();
 	}
 	sprDrawNow(layer, kind, data, ident, w, h, x, y, colMask, flags, setPrio);
 }

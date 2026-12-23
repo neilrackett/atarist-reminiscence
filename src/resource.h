@@ -126,7 +126,15 @@ struct Resource {
 	static const uint16_t _gameSavedSoundLen;
 
 	FileSystem *_fs;
+#ifdef ATARIST
+	// The Amiga's data and nothing else (detectVersion, main_atari.cpp).
+	// As a constant it takes every other version's branch out of the
+	// engine at compile time, the sprite loops' among them, and leaves
+	// upstream's switches as they are.
+	static const ResourceType _type = kResourceTypeAmiga;
+#else
 	ResourceType _type;
+#endif
 	Language _lang;
 	bool _isDemo;
 	ResourceArchive *_archive;
@@ -135,7 +143,11 @@ struct Resource {
 	ResourcePaq *_paq;
 	uint16_t (*_readUint16)(const void *);
 	uint32_t (*_readUint32)(const void *);
+#ifdef ATARIST
+	static const bool _bigEndianData = true;
+#else
 	bool _bigEndianData;
+#endif
 	// The pointers above are an indirect call each, which the header
 	// accessors below pay per read - 90 times a frame from the piege
 	// code alone, where the read itself is four instructions. Cold
@@ -169,12 +181,8 @@ struct Resource {
 	uint8_t *_pal;
 	uint8_t *_ani;
 	uint8_t *_tbn;
-	int8_t _ctData[256 + 112 * 64];
 	uint8_t *_spr1;
-	uint8_t *_sprData[NUM_SPRITES]; // 0-0x22F + 0x28E-0x2E9 ... conrad, 0x22F-0x28D : junkie
-	uint8_t _sprm[0x10000];
 	uint16_t _pgeNum;
-	InitPGE _pgeInit[256];
 	uint8_t *_map;
 	uint8_t *_lev;
 	int _levNum;
@@ -201,7 +209,9 @@ struct Resource {
 	int _demLen;
 	uint32_t _resourceMacDataSize;
 	int _clutSize;
+#ifndef ATARIST
 	Color _clut[kClutSize];
+#endif
 	uint8_t *_perso;
 	uint8_t *_monster;
 	uint8_t *_str;
@@ -307,6 +317,14 @@ struct Resource {
 	void ST_pointMonsters();
 	void ST_freeMonsters();
 #endif
+	// a word of _ani, which the logic reads several of an object each step
+	uint16_t aniUint16(const void *p) const {
+#ifdef ATARIST
+		return *(const uint16_t *)p;     // all at even addresses (load_ANI)
+#else
+		return readUint16(p);
+#endif
+	}
 	const uint8_t *getAniData(int num) const {
 		if (_type == kResourceTypeMac) {
 			const int count = READ_BE_UINT16(_ani);
@@ -314,7 +332,7 @@ struct Resource {
 			const int offset = READ_BE_UINT16(_ani + 2 + num * 2);
 			return _ani + offset;
 		}
-		const int offset = readUint16(_ani + 2 + num * 2);
+		const int offset = aniUint16(_ani + 2 + num * 2);
 		return _ani + 2 + offset;
 	}
 	const uint8_t *getTextString(int level, int num) const {
@@ -462,6 +480,12 @@ struct Resource {
 		assert(0);
 		return 0;
 	}
+
+	// the biggest last (see Game's own)
+	int8_t _ctData[256 + 112 * 64];
+	uint8_t *_sprData[NUM_SPRITES]; // 0-0x22F + 0x28E-0x2E9 ... conrad, 0x22F-0x28D : junkie
+	InitPGE _pgeInit[256];
+	uint8_t _sprm[0x10000];
 };
 
 #endif // RESOURCE_H__

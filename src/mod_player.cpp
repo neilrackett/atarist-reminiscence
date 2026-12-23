@@ -202,9 +202,7 @@ ModPlayer_impl::ModPlayer_impl()
 static int periodFreq(int period) {
 #ifdef ATARIST
 	if (period >= 55 && period <= 0xFFFF) {
-		uint32_t q = ModPlayer_impl::PAULA_FREQ;
-		__asm__("divu.w %1,%0" : "+d"(q) : "d"((uint16_t)period));
-		return (uint16_t)q;
+		return STDL_DivU16(ModPlayer_impl::PAULA_FREQ, period);
 	}
 #endif
 	return ModPlayer_impl::PAULA_FREQ / period;

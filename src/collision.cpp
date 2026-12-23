@@ -37,6 +37,7 @@ void Game::col_prepareRoomState() {
 void Game::col_clearState() {
 	_col_curPos = 0;
 	_col_curSlot = _col_slots;
+	memset(_col_slotHead, 0xFF, sizeof(_col_slotHead));
 }
 
 // col_getGridPos's work, inlined into col_preparePiegeState, which asks
@@ -138,6 +139,8 @@ void Game::col_preparePiegeState(LivePGE *pge) {
 		} else {
 			ct_slot2->prev_slot = 0;
 			_col_slotsTable[_col_curPos] = ct_slot2;
+			_col_slotNext[_col_curPos] = _col_slotHead[pos & 63];
+			_col_slotHead[pos & 63] = _col_curPos;
 			if (ct_slot1 == 0) {
 				pge->collision_slot = _col_curPos;
 			} else {
@@ -155,7 +158,7 @@ uint16_t Game::col_getGridPos(LivePGE *pge, int16_t dx) const {
 }
 
 int16_t Game::col_findSlot(int16_t pos) const {
-	for (uint16_t i = 0; i < _col_curPos; ++i) {
+	for (uint8_t i = _col_slotHead[pos & 63]; i != 0xFF; i = _col_slotNext[i]) {
 		if (_col_slotsTable[i]->ct_pos == pos) {
 			return i;
 		}

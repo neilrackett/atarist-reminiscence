@@ -28,12 +28,6 @@ struct Video {
 #endif
 		SCREENBLOCK_H = 8,
 		kBlockRows = GAMESCREEN_H / SCREENBLOCK_H,
-		// dirty-block lifecycle: mark -> blit -> shown -> restore ->
-		// owed (one more blit) -> blit -> clean
-		kBlockClean = 0,
-		kBlockOwed = 1,
-		kBlockDirty = 2,
-		kBlockShown = 0x80,
 		CHAR_W = 8,
 		CHAR_H = 8,
 		PALETTE_INDEX_CONRAD = 4,
@@ -50,9 +44,15 @@ struct Video {
 	SystemStub *_stub;
 	WidescreenMode _widescreenMode;
 
+#ifdef ATARIST
+	// the Amiga's picture (see Resource::_type)
+	static const int _w = GAMESCREEN_W, _h = GAMESCREEN_H;
+	static const int _layerScale = 1;
+#else
 	int _w, _h;
-	int _layerSize;
 	int _layerScale; // 2 for Macintosh (512x448), 1 for other versions (256x224)
+#endif
+	int _layerSize;
 	uint8_t *_frontLayer;
 	uint8_t *_backLayer;
 	uint8_t *_tempLayer;
@@ -76,8 +76,6 @@ struct Video {
 	// mid-level must bump this too, or the inventory icon's saved patch
 	// goes back onto the wrong scenery.
 	uint16_t _stBackGen;
-	// give back the level's tile pool and sprite bakes
-	void ST_releaseLevelCaches();
 	// restore only recently drawn blocks from the back layer
 	void ST_restoreDirty();
 	// A gameplay frame: begin before the logic runs, end once everything
@@ -96,10 +94,16 @@ struct Video {
 	uint16_t _dlBackGen;               // _stBackGen the front layer was last rebuilt from
 	void ST_restoreBlocks(const uint16_t *blk, const uint16_t *prio);
 	uint16_t _prioDirty[kBlockRows];   // blocks whose priority plane may differ from the room's
-	bool ST_roomFromCache(int level, int room);
-	void ST_roomToCache(int level, int room, const uint8_t *hdr);
 	// has anything been drawn in these blocks since the last update?
 	bool ST_blocksDirty(int x, int y, int w, int h) const;
+#endif
+#ifdef ATARIST
+	// give back what a level kept: its rooms and, on the ST, its tile
+	// pool and sprite bakes
+	void ST_releaseLevelCaches();
+	bool ST_roomFromCache(int level, int room);
+	void ST_roomToCache(int level, int room, const uint8_t *hdr);
+	void ST_roomDrawn();
 #endif
 #ifdef ATARIST_030
 	// The front layer put back to the room before a gameplay frame draws:
@@ -121,7 +125,7 @@ struct Video {
 	uint8_t _charFrontColor;
 	uint8_t _charTransparentColor;
 	uint8_t _charShadowColor;
-#ifndef ATARIST_030
+#ifndef ATARIST
 	uint8_t *_screenBlocks;
 #endif
 	bool _fullRefresh;

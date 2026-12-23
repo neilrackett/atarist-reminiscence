@@ -6,11 +6,34 @@
  * The platform layer both Atari builds share (systemstub_atari.h).
  */
 
+#include <new>
 #include <osbind.h>
 
 #include "systemstub_atari.h"
 #include "util.h"
 #include "video_st.h"
+
+// The C++ runtime's three entry points the game uses, in place of
+// libstdc++'s. Its operator new throws, and a pure virtual call ends in
+// its terminate handler, and between them they link the unwinder, the
+// personality routine and the name demangler: 38K of code in RAM for a
+// game built without exceptions. Out of memory is a line in RS.LOG here,
+// where it was an abort.
+void *operator new(size_t size) throw(std::bad_alloc) {
+	void *p = malloc(size);
+	if (!p) {
+		error("Out of memory: %d bytes", (int)size);
+	}
+	return p;
+}
+
+void operator delete(void *p) throw() {
+	free(p);
+}
+
+extern "C" void __cxa_pure_virtual() {
+	error("Pure virtual call");
+}
 
 // key releases are applied at the start of the *next* poll so a
 // press+release inside one slow frame is still seen by the game

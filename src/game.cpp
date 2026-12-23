@@ -52,7 +52,11 @@ static void setKeymask(PlayerInput &pi, int keymask) {
 // replaced (Resource::_stBankEpoch, _stMonsterEpoch). 162K from the
 // heap, taken before any level's data so that it never sits between
 // one level's and the next; without it, every frame is decoded into
-// the scratch buffer as before.
+// the scratch buffer as before. The inventory's icon is drawn every
+// frame too, and decoding it was 0.7ms of a Falcon's 19.
+//
+// With a frame goes the box its pixels are in: only that is drawn,
+// marked and so restored and pushed (with the icon, 14% of a frame).
 namespace {
 // a character's frame is at most 32 by 127 and an object's piece 32 by
 // 32, so each fits its slot
@@ -61,6 +65,8 @@ struct CfEntry {
 	const uint8_t *src;
 	uint32_t epoch;
 	uint16_t w, h;
+	const uint8_t *pixels;
+	uint8_t x0, y0, x1, y1;     // the box, in fours across; x1 and y1 are past it
 };
 CfEntry g_cfSpm[kCfSpmN], g_cfSpc[kCfSpcN];
 uint8_t *g_cfMem;
@@ -73,36 +79,124 @@ static void stChunkyFramesInit() {
 	}
 }
 
-// a character's frame (spm) or an object's piece, w by h, decoded: from
-// the frames kept, or decoded now
-static const uint8_t *stChunkyFrame(Game *g, bool spm, const uint8_t *src, int w, int h) {
+static void stChunkyBox(CfEntry *e) {
+	const uint32_t *p = (const uint32_t *)e->pixels;
+	const int n = e->w >> 2;
+	uint32_t cols[8] = { 0 };
+	e->x0 = e->x1 = e->y0 = e->y1 = 0;
+	for (int y = 0; y < e->h; ++y) {
+		uint32_t row = 0;
+		for (int i = 0; i < n; ++i) {
+			const uint32_t v = *p++;
+			cols[i] |= v;
+			row |= v;
+		}
+		if (row != 0) {
+			if (e->y1 == 0) {
+				e->y0 = (uint8_t)y;
+			}
+			e->y1 = (uint8_t)(y + 1);
+		}
+	}
+	if (e->y1 != 0) {
+		int a = 0, b = n;
+		while (cols[a] == 0) {
+			++a;
+		}
+		while (cols[b - 1] == 0) {
+			--b;
+		}
+		e->x0 = (uint8_t)(a << 2);
+		e->x1 = (uint8_t)(b << 2);
+	}
+}
+
+// a character's frame, an object's piece or an icon (kSprKind*), w by h,
+// decoded: from the frames kept, or decoded now
+static const CfEntry *stChunkyFrame(Game *g, int kind, const uint8_t *src, int w, int h) {
+	static CfEntry one;
+	const bool spm = kind == kSprKindSPM;
+	CfEntry *e = &one;
 	uint8_t *dst = g->_res._scratchBuffer;
 	if (g_cfMem) {
-		CfEntry *e = spm ? g_cfSpm : g_cfSpc;
-		const int n = spm ? kCfSpmN : kCfSpcN;
-		const uint32_t epoch = (g->_res._stMonsterEpoch << 16) | (g->_res._stBankEpoch & 0xFFFF);
-		uint8_t *mem = spm ? g_cfMem : g_cfMem + (kCfSpmN << kCfSpmShift);
-		const int shift = spm ? kCfSpmShift : kCfSpcShift;
-		for (int i = 0; i < n; ++i) {
-			if (e[i].src == src && e[i].epoch == epoch && e[i].w == w && e[i].h == h) {
-				return mem + (i << shift);
+		e = spm ? g_cfSpm : g_cfSpc;
+		// Conrad's frames never move, so only a monster's need their epoch
+		const uint32_t epoch = !spm ? g->_res._stBankEpoch : g->_res.ST_inPerso(src) ? 0 : g->_res._stMonsterEpoch;
+		for (int i = spm ? kCfSpmN : kCfSpcN; --i >= 0; ++e) {
+			if (e->src == src && e->epoch == epoch && e->w == w && e->h == h) {
+				return e;
 			}
 		}
-		uint8_t &next = spm ? g_cfNextSpm : g_cfNextSpc;
-		const int i = next;
-		next = (uint8_t)(i + 1 == n ? 0 : i + 1);
-		e[i].src = src;
-		e[i].epoch = epoch;
-		e[i].w = (uint16_t)w;
-		e[i].h = (uint16_t)h;
-		dst = mem + (i << shift);
+		if (spm) {
+			e = &g_cfSpm[g_cfNextSpm];
+			dst = g_cfMem + (g_cfNextSpm << kCfSpmShift);
+			g_cfNextSpm = (uint8_t)((g_cfNextSpm + 1) % kCfSpmN);
+		} else {
+			e = &g_cfSpc[g_cfNextSpc];
+			dst = g_cfMem + (kCfSpmN << kCfSpmShift) + (g_cfNextSpc << kCfSpcShift);
+			g_cfNextSpc = (uint8_t)((g_cfNextSpc + 1) % kCfSpcN);
+		}
+		e->epoch = epoch;
 	}
-	if (spm) {
+	e->src = src;
+	e->w = (uint16_t)w;
+	e->h = (uint16_t)h;
+	e->pixels = dst;
+	switch (kind) {
+	case kSprKindSPM:
 		g->_vid.AMIGA_decodeSpm(src, dst);
-	} else {
+		break;
+	case kSprKindSPC:
 		g->_vid.AMIGA_decodeSpc(src, w, h, dst);
+		break;
+	default:
+		g->decodeIconAmiga((uint8_t)((uintptr_t)src - 1), dst);
+		break;
 	}
-	return dst;
+	stChunkyBox(e);
+	return e;
+}
+
+// upstream's drawObjectFrame, drawCharacter and drawIcon from the
+// clipping on: the frame at x, y, mirrored or not, over the scenery's
+// front or, with prio, behind it
+static void stDrawFrame(Video &vid, const CfEntry *e, int x, int y, bool mirror, bool prio, uint8_t colMask) {
+	int w = e->x1 - e->x0, h = e->y1 - e->y0;
+	const uint8_t *src = e->pixels + e->y0 * e->w + (mirror ? e->x1 - 1 : e->x0);
+	x += mirror ? e->w - e->x1 : e->x0;
+	y += e->y0;
+	if (x < 0) {
+		src -= mirror ? -x : x;
+		w += x;
+		x = 0;
+	}
+	if (y < 0) {
+		src -= y * e->w;
+		h += y;
+		y = 0;
+	}
+	if (w > Video::GAMESCREEN_W - x) {
+		w = Video::GAMESCREEN_W - x;
+	}
+	if (h > Video::GAMESCREEN_H - y) {
+		h = Video::GAMESCREEN_H - y;
+	}
+	if (w <= 0 || h <= 0) {
+		return;
+	}
+	uint8_t *dst = vid._frontLayer + y * Video::GAMESCREEN_W + x;
+	if (prio) {
+		if (mirror) {
+			vid.drawSpriteSub4(src, dst, e->w, h, w, colMask);
+		} else {
+			vid.drawSpriteSub3(src, dst, e->w, h, w, colMask);
+		}
+	} else if (mirror) {
+		vid.drawSpriteSub2(src, dst, e->w, h, w, colMask);
+	} else {
+		vid.drawSpriteSub1(src, dst, e->w, h, w, colMask);
+	}
+	vid.markBlockAsDirty(x, y, w, h, vid._layerScale);
 }
 #endif
 
@@ -123,7 +217,7 @@ static bool stDecode(void *ctx, int kind, const uint8_t *data, int w, int h, uin
 		g->_vid.AMIGA_decodeSpc(data, w, h, dst);
 		break;
 	case kSprKindIcon:
-		g->ST_decodeIcon((uint8_t)((uintptr_t)data - 1), dst);
+		g->decodeIconAmiga((uint8_t)((uintptr_t)data - 1), dst);
 		break;
 	}
 	return true;
@@ -189,11 +283,11 @@ static inline uint32_t rotHash(uint32_t h, uint32_t v) {
 	return ST_rol5(h) ^ v;
 }
 
-// Added, not XORed: a layer is 8960 longs, so a frame's rotations come
-// to a whole turn and two identical frames XORed in would cancel. Each
-// frame's own hash is kept as well, and written to FHASH.BIN at the end,
-// so two builds' replays can be compared to the frame; replay_dump=N
-// writes frame N's layer and colours to DMP.BIN to look at.
+// A frame's hash (ST_hashLongs) into its window's, added, not XORed: two
+// identical frames XORed in could cancel. Each frame's own is kept as
+// well, and written to FHASH.BIN at the end, so two builds' replays can
+// be compared to the frame; replay_dump=N writes frame N's layer and
+// colours to DMP.BIN to look at.
 static uint32_t *g_repFrameHash;
 static uint32_t g_repFrameHashCap;
 
@@ -206,11 +300,7 @@ static void ST_replayHashFrame(const uint8_t *layer) {
 	// the chunky layer, whose 0x80 bit is the priority mark
 	enum { kSeen = Video::GAMESCREEN_W * Video::GAMESCREEN_H, kDump = kSeen };
 #endif
-	const uint32_t *p = (const uint32_t *)layer;
-	uint32_t h = 0;
-	for (int n = kSeen / 4; --n >= 0; ) {
-		h = ST_rol5(h) + *p++;
-	}
+	const uint32_t h = ST_hashLongs(layer, kSeen / 4);
 	g_repCur.hash = ST_rol5(g_repCur.hash) + h;
 	if (g_repFrameHash && g_repFrames < g_repFrameHashCap) {
 		g_repFrameHash[g_repFrames] = h;
@@ -525,9 +615,9 @@ static void ST_splash(Game *g) {
 #endif
 
 Game::Game(SystemStub *stub, FileSystem *fs, const char *savePath, int level, ResourceType ver, Language lang, WidescreenMode widescreenMode, bool autoSave, const PrfMidiDriver *midiDriver, const char *midiSoundFont, uint32_t cheats)
-	: _cut(&_res, stub, &_vid), _menu(&_res, stub, &_vid),
-	_mix(fs, stub, midiDriver, midiSoundFont), _res(fs, ver, lang), _seq(stub, &_mix), _vid(&_res, stub, widescreenMode),
-	_stub(stub), _fs(fs), _savePath(savePath) {
+	: _stub(stub), _fs(fs), _savePath(savePath),
+	_cut(&_res, stub, &_vid), _menu(&_res, stub, &_vid),
+	_mix(fs, stub, midiDriver, midiSoundFont), _res(fs, ver, lang), _seq(stub, &_mix), _vid(&_res, stub, widescreenMode) {
 	_stateSlot = 1;
 	_inp_demPos = 0;
 	_skillLevel = _menu._skill = kSkillNormal;
@@ -1472,8 +1562,8 @@ void Game::mainLoop() {
 	}
 #endif
 #ifdef ST_PLANAR
-	// the 030 build's replay hash is the layer's alone: its screen is
-	// the stub's conversion, checked against the C at start-up
+	// the 030 build's screen is checked by STDL's add-on, at every flip
+	// (STDL_SDL2_HINT_CHECK)
 	if (_stReplaying && g_options.replay_hash) {
 		ST_replayCheckScreen(_vid._frontLayer);
 	}
@@ -1515,44 +1605,7 @@ bool Game::stepLogic() {
 	pge_prepare();
 	col_prepareRoomState();
 	uint8_t oldLevel = _currentLevel;
-#ifdef ATARIST
-	{
-		// only the slots in use, the byte read again after each object
-		// (see pge_firstLive)
-		const int pgeNum = _res._pgeNum;
-		for (int b = 0; b < pgeNum; b += 8) {
-			unsigned bits = _pge_liveBits[b >> 3];
-			while (bits) {
-				const int k = pge_firstLive(bits);
-				if (b + k >= pgeNum) {
-					break;
-				}
-				LivePGE *pge = _pge_liveTable2[b + k];
-				if (pge) {
-					_col_currentPiegeGridPosY = (pge->pos_y / 36) & ~1;
-					_col_currentPiegeGridPosX = (pge->pos_x + 8) >> 4;
-					pge_process(pge);
-				}
-				bits = _pge_liveBits[b >> 3] & (0x7F >> k);
-			}
-		}
-	}
-#else
-	{
-		// walking pointer and a counter in registers, as pge_prepare
-		// does: indexed over a member count, gcc 4.6 reloads both the
-		// table address and the count every iteration
-		LivePGE **p = _pge_liveTable2;
-		for (int n = _res._pgeNum; --n >= 0; ++p) {
-			LivePGE *pge = *p;
-			if (pge) {
-				_col_currentPiegeGridPosY = (pge->pos_y / 36) & ~1;
-				_col_currentPiegeGridPosX = (pge->pos_x + 8) >> 4;
-				pge_process(pge);
-			}
-		}
-	}
-#endif
+	pge_processLive();
 	if (oldLevel != _currentLevel) {
 		if (_res._isDemo) {
 			_currentLevel = oldLevel;
@@ -1978,7 +2031,7 @@ void Game::playCutscene(int id) {
 	}
 	if (_cut._id != 0xFFFF) {
 		info("Cutscene %02X start", _cut._id);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		// A cutscene takes about 140K for its caches and pages (a 4MB
 		// machine's four-times arenas only where 400K is left over
 		// beside them, segArenaSize). On a 2.5MB machine the sprite
@@ -2832,7 +2885,8 @@ void Game::drawAnimBuffer(uint8_t stateNum, AnimBufferState *state) {
 #ifdef ST_PLANAR
 						ST_drawCharacterBaked(state->dataPtr, state->x, state->y, state->h, state->w, pge->flags);
 #elif defined(ATARIST_030)
-						drawCharacter(stChunkyFrame(this, true, state->dataPtr, 0, 0), state->x, state->y, state->h, state->w, pge->flags);
+						stDrawFrame(_vid, stChunkyFrame(this, kSprKindSPM, state->dataPtr, state->w, state->h), state->x, state->y,
+						            (pge->flags & 2) != 0, true, ((pge->flags & 0x60) == 0x60) ? 0x50 : 0x40);
 #else
 						_vid.AMIGA_decodeSpm(state->dataPtr, _res._scratchBuffer);
 						drawCharacter(_res._scratchBuffer, state->x, state->y, state->h, state->w, pge->flags);
@@ -2951,29 +3005,22 @@ void Game::drawObjectFrame(const uint8_t *bankDataPtr, const uint8_t *dataPtr, i
 	const uint8_t sprite_w = (((sprite_flags >> 2) & 3) + 1) * 8;
 
 #ifdef ST_PLANAR
-	if (_res._type == kResourceTypeAmiga) {
-		// the piece whole, at its unclipped place: the bake keys on the
-		// bank bytes, and the layer clips it
-		unsigned stFlags = (sprite_flags & 0x10) ? kSTSpriteXflip : 0;
-		if (!_eraseBackground) {
-			stFlags |= kSTSpriteRespectPrio;
-		}
-		ST_sprDraw(_vid._frontLayer, kSprKindSPC, src, kSprIdBank | (_res._stBankEpoch & kSprIdEpochMask),
-		           sprite_w, sprite_h, sprite_x, sprite_y, (flags & 0x60) >> 1, stFlags, false);
-		stMarkClipped(_vid, sprite_x, sprite_y, sprite_w, sprite_h);
-		return;
+	// the piece whole, at its unclipped place: the bake keys on the
+	// bank bytes, and the layer clips it
+	unsigned stFlags = (sprite_flags & 0x10) ? kSTSpriteXflip : 0;
+	if (!_eraseBackground) {
+		stFlags |= kSTSpriteRespectPrio;
 	}
-#endif
-#ifdef ATARIST_030
-	const uint8_t *kept = 0;
-#endif
+	ST_sprDraw(_vid._frontLayer, kSprKindSPC, src, kSprIdBank | (_res._stBankEpoch & kSprIdEpochMask),
+	           sprite_w, sprite_h, sprite_x, sprite_y, (flags & 0x60) >> 1, stFlags, false);
+	stMarkClipped(_vid, sprite_x, sprite_y, sprite_w, sprite_h);
+#elif defined(ATARIST_030)
+	stDrawFrame(_vid, stChunkyFrame(this, kSprKindSPC, src, sprite_w, sprite_h), sprite_x, sprite_y,
+	            (sprite_flags & 0x10) != 0, !_eraseBackground, (flags & 0x60) >> 1);
+#else
 	switch (_res._type) {
 	case kResourceTypeAmiga:
-#ifdef ATARIST_030
-		kept = stChunkyFrame(this, false, src, sprite_w, sprite_h);
-#else
 		_vid.AMIGA_decodeSpc(src, sprite_w, sprite_h, _res._scratchBuffer);
-#endif
 		break;
 	case kResourceTypeDOS:
 	case kResourceTypePC98:
@@ -2988,11 +3035,6 @@ void Game::drawObjectFrame(const uint8_t *bankDataPtr, const uint8_t *dataPtr, i
 	}
 
 	src = _res._scratchBuffer;
-#ifdef ATARIST_030
-	if (kept) {
-		src = kept;
-	}
-#endif
 	bool sprite_mirror_x = false;
 	int16_t sprite_clipped_w;
 	if (sprite_x >= 0) {
@@ -3045,10 +3087,6 @@ void Game::drawObjectFrame(const uint8_t *bankDataPtr, const uint8_t *dataPtr, i
 	const uint32_t dst_offset = Video::GAMESCREEN_W * sprite_y + sprite_x;
 	const uint8_t sprite_col_mask = (flags & 0x60) >> 1;
 
-#ifdef ST_PLANAR
-	(void)dst_offset;
-	(void)sprite_col_mask;
-#else
 	if (_eraseBackground) {
 		if (!(sprite_flags & 0x10)) {
 			_vid.drawSpriteSub1(src, _vid._frontLayer + dst_offset, sprite_w, sprite_clipped_h, sprite_clipped_w, sprite_col_mask);
@@ -3062,10 +3100,11 @@ void Game::drawObjectFrame(const uint8_t *bankDataPtr, const uint8_t *dataPtr, i
 			_vid.drawSpriteSub4(src, _vid._frontLayer + dst_offset, sprite_w, sprite_clipped_h, sprite_clipped_w, sprite_col_mask);
 		}
 	}
-#endif
 	_vid.markBlockAsDirty(sprite_x, sprite_y, sprite_clipped_w, sprite_clipped_h, _vid._layerScale);
+#endif
 }
 
+#ifndef ATARIST
 void Game::drawCharacter(const uint8_t *dataPtr, int16_t pos_x, int16_t pos_y, uint8_t a, uint8_t b, uint8_t flags) {
 	debug(DBG_GAME, "Game::drawCharacter(%p, %d, %d, 0x%X, 0x%X, 0x%X)", dataPtr, pos_x, pos_y, a, b, flags);
 	bool sprite_mirror_y = false;
@@ -3154,23 +3193,6 @@ void Game::drawCharacter(const uint8_t *dataPtr, int16_t pos_x, int16_t pos_y, u
 
 	debug(DBG_GAME, "dst_offset=0x%X src_offset=%ld", dst_offset, src - dataPtr);
 
-#ifdef ST_PLANAR
-	(void)dst_offset;
-	unsigned stFlags = kSTSpriteRespectPrio;
-	if (flags & 2) {
-		stFlags |= kSTSpriteXflip;
-	}
-	int stPitch = sprite_w;
-	if (sprite_mirror_y) {
-		stFlags |= kSTSpriteColMajor;
-		stPitch = sprite_h;
-	}
-	// only non-Amiga data comes this way on the ST (never, in practice):
-	// Amiga frames go through ST_drawCharacterBaked
-	uint8_t map16[16];
-	ST_buildMap16(sprite_col_mask, map16);
-	ST_drawSprite(_vid._frontLayer, src, stPitch, pos_x, pos_y, sprite_clipped_w, sprite_clipped_h, map16, stFlags, false);
-#else
 	if (!(flags & 2)) {
 		if (sprite_mirror_y) {
 			_vid.drawSpriteSub5(src, _vid._frontLayer + dst_offset, sprite_h, sprite_clipped_h, sprite_clipped_w, sprite_col_mask);
@@ -3184,9 +3206,9 @@ void Game::drawCharacter(const uint8_t *dataPtr, int16_t pos_x, int16_t pos_y, u
 			_vid.drawSpriteSub4(src, _vid._frontLayer + dst_offset, sprite_w, sprite_clipped_h, sprite_clipped_w, sprite_col_mask);
 		}
 	}
-#endif
 	_vid.markBlockAsDirty(pos_x, pos_y, sprite_clipped_w, sprite_clipped_h, _vid._layerScale);
 }
+#endif
 
 #ifdef ST_PLANAR
 // drawCharacter for Amiga frames, through the planar bakes: the frame is
@@ -3194,11 +3216,6 @@ void Game::drawCharacter(const uint8_t *dataPtr, int16_t pos_x, int16_t pos_y, u
 // place, and only decoded on the bake's miss.
 void Game::ST_drawCharacterBaked(const uint8_t *dataPtr, int16_t x, int16_t y, uint8_t a, uint8_t b, uint8_t flags) {
 	unsigned stFlags = kSTSpriteRespectPrio;
-	if (b & 0x40) {
-		b &= ~0x40;
-		SWAP(a, b);
-		stFlags |= kSTSpriteColMajor;
-	}
 	if (flags & 2) {
 		stFlags |= kSTSpriteXflip;
 	}
@@ -3411,15 +3428,13 @@ void Game::ST_unloadLevel() {
 	_mix.stopAll();
 	clearStateRewind();
 	_res.freeLevelData();
-#ifdef ST_PLANAR
 	_vid.ST_releaseLevelCaches();
-#endif
 	ST_logFreeMemory("level unloaded");
 }
 #endif
 
 void Game::loadLevelData() {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// the bakes' memory back while the level loads; the first sprite
 	// drawn in it sizes the ring to what is left. The rooms kept for
 	// going back belong to the level that is going.
@@ -3620,91 +3635,8 @@ void Game::loadLevelData() {
 	}
 }
 
-void Game::drawIcon(uint8_t iconNum, int16_t x, int16_t y, uint8_t colMask, uint8_t *layer) {
-#ifdef ST_PLANAR
-	if (_res._type == kResourceTypeAmiga) {
-		// Into another layer - the icon's place in the background - it
-		// leaves the priority plane alone, so sprites crossing it keep
-		// the fast path; drawCurrentInventoryItem puts it back on top of
-		// them. The bake keys on the icon number: icons are decoded once
-		// (ST_decodeIcon), where drawIcon used to unpack four bitplanes
-		// every frame - 18ms of a 93ms frame on a stock ST.
-		const bool front = !layer || layer == _vid._frontLayer;
-		ST_sprDraw(front ? _vid._frontLayer : layer, kSprKindIcon, (const uint8_t *)(uintptr_t)(iconNum + 1), kSprIdIcon,
-		           16, 16, x, y, colMask << 4, 0, front && (colMask & 8) != 0);
-		if (front) {
-			_vid.markBlockAsDirty(x, y, 16, 16, _vid._layerScale);
-		}
-		return;
-	}
-#endif
-	uint8_t scratch[16 * 16];
-	uint8_t *buf = scratch;
-	switch (_res._type) {
-	case kResourceTypeAmiga:
-		if (iconNum > 30) {
-			// inventory icons
-			switch (iconNum) {
-			case 76: // cursor
-				memset(buf, 0, 16 * 16);
-				for (int i = 0; i < 3; ++i) {
-					buf[i] = buf[15 * 16 + (15 - i)] = 1;
-					buf[i * 16] = buf[(15 - i) * 16 + 15] = 1;
-				}
-				break;
-			case 77: // up - icon.spr 4
-				memset(buf, 0, 16 * 16);
-				_vid.AMIGA_decodeIcn(_res._icn, 35, buf);
-				break;
-			case 78: // down - icon.spr 5
-				memset(buf, 0, 16 * 16);
-				_vid.AMIGA_decodeIcn(_res._icn, 36, buf);
-				break;
-			default:
-				memset(buf, 5, 16 * 16);
-				break;
-			}
-		} else {
-			_vid.AMIGA_decodeIcn(_res._icn, iconNum, buf);
-		}
-		break;
-	case kResourceTypeDOS:
-	case kResourceTypePC98:
-		_vid.DOS_decodeIcn(_res._icn, iconNum, buf);
-		break;
-	case kResourceTypeMac:
-		switch (iconNum) {
-		case 76: // cursor
-			iconNum = 32;
-			break;
-		case 77: // up
-			iconNum = 33;
-			break;
-		case 78: // down
-			iconNum = 34;
-			break;
-		}
-		_vid.MAC_drawSprite(x, y, _res._icn, iconNum, false, true);
-		return;
-	case kResourceTypeSega:
-		_vid.SEGA_decodeIcn(_res._icn, iconNum, buf);
-		break;
-	}
-#ifdef ST_PLANAR
-	{
-		uint8_t map16[16];
-		ST_buildMap16(colMask << 4, map16);
-		ST_drawSprite(layer ? layer : _vid._frontLayer, buf, 16, x, y, 16, 16, map16, 0, false);
-	}
-#else
-	_vid.drawSpriteSub1(buf, _vid._frontLayer + x + y * _vid._w, 16, 16, 16, colMask << 4);
-#endif
-	_vid.markBlockAsDirty(x, y, 16, 16, _vid._layerScale);
-}
-
-#ifdef ST_PLANAR
-// An Amiga icon as chunky 16x16, for its bake (drawIcon)
-void Game::ST_decodeIcon(uint8_t iconNum, uint8_t *buf) {
+// An Amiga icon as chunky 16x16
+void Game::decodeIconAmiga(uint8_t iconNum, uint8_t *buf) {
 	if (iconNum > 30) {
 		// inventory icons
 		switch (iconNum) {
@@ -3731,7 +3663,55 @@ void Game::ST_decodeIcon(uint8_t iconNum, uint8_t *buf) {
 		_vid.AMIGA_decodeIcn(_res._icn, iconNum, buf);
 	}
 }
+
+void Game::drawIcon(uint8_t iconNum, int16_t x, int16_t y, uint8_t colMask, uint8_t *layer) {
+#ifdef ST_PLANAR
+	// Into another layer - the icon's place in the background - it
+	// leaves the priority plane alone, so sprites crossing it keep
+	// the fast path; drawCurrentInventoryItem puts it back on top of
+	// them. The bake keys on the icon number: icons are decoded once,
+	// where drawIcon used to unpack four bitplanes every frame - 18ms
+	// of a 93ms frame on a stock ST.
+	const bool front = !layer || layer == _vid._frontLayer;
+	ST_sprDraw(front ? _vid._frontLayer : layer, kSprKindIcon, (const uint8_t *)(uintptr_t)(iconNum + 1), kSprIdIcon,
+	           16, 16, x, y, colMask << 4, 0, front && (colMask & 8) != 0);
+	if (front) {
+		_vid.markBlockAsDirty(x, y, 16, 16, _vid._layerScale);
+	}
+#elif defined(ATARIST_030)
+	stDrawFrame(_vid, stChunkyFrame(this, kSprKindIcon, (const uint8_t *)(uintptr_t)(iconNum + 1), 16, 16), x, y, false, false, colMask << 4);
+#else
+	uint8_t buf[16 * 16];
+	switch (_res._type) {
+	case kResourceTypeAmiga:
+		decodeIconAmiga(iconNum, buf);
+		break;
+	case kResourceTypeDOS:
+	case kResourceTypePC98:
+		_vid.DOS_decodeIcn(_res._icn, iconNum, buf);
+		break;
+	case kResourceTypeMac:
+		switch (iconNum) {
+		case 76: // cursor
+			iconNum = 32;
+			break;
+		case 77: // up
+			iconNum = 33;
+			break;
+		case 78: // down
+			iconNum = 34;
+			break;
+		}
+		_vid.MAC_drawSprite(x, y, _res._icn, iconNum, false, true);
+		return;
+	case kResourceTypeSega:
+		_vid.SEGA_decodeIcn(_res._icn, iconNum, buf);
+		break;
+	}
+	_vid.drawSpriteSub1(buf, _vid._frontLayer + x + y * _vid._w, 16, 16, 16, colMask << 4);
+	_vid.markBlockAsDirty(x, y, 16, 16, _vid._layerScale);
 #endif
+}
 
 void Game::playSound(uint8_t num, uint8_t softVol) {
 	debug(DBG_GAME, "playSound num:%d volume:%d", num, softVol);
