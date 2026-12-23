@@ -93,7 +93,7 @@ and the port moves to it in a commit of its own ("STDL v1.15.3: ..."),
 measured like any other change. A release is an annotated `v*` tag on
 STDL's `main`: its workflow rebuilds the rolling `latest` release's
 files, and the port pins the submodule to the tag and builds the
-library itself. It is on v1.42.2 (December 2026). v1.22.0 released
+library itself. It is on v1.43.0 (December 2026). v1.22.0 released
 STDL's SDL2 add-on (`stdl/addons/sdl2`, `stdl/docs/sdl2.md`), which
 the 030 build draws through; until then it had been pinned to the
 add-on's branch, untagged, so that what the move found could be fixed
@@ -133,8 +133,12 @@ cutscenes with music took 3.8% less work on an STE; a frame of the 030
 build took 1.9% more on both machines, in the add-on's presents. It
 sets a Falcon on RGB to lines of 320 pixels, where they were 384. Its
 module player and its staged colours are the port's since then
-("STDL's player, staged colours", below). `git -C stdl fetch --tags` exits
-non-zero once `latest` has moved ("would clobber"); add `--force`. To
+("STDL's player, staged colours", below). v1.43.0 has what that player
+lacked for this game, a tempo set from the program, and lets a sound
+effect borrow a module's voice, which nothing here does. `git -C stdl fetch --tags` exits
+non-zero once `latest` has moved ("would clobber"); add `--force`. A
+tag alone does not rebuild the library here, so the start-up line keeps
+the old version until `stcmd make -C stdl libstdl.a` has run. To
 measure a library change before its release, copy the changed files
 into `stdl/` for one build and put them back with `git -C stdl
 checkout --`. STDL's code, docs, commits and tags never name this game:
@@ -430,10 +434,9 @@ bench cutscene drew what the references draw):
   and its vibrato is ProTracker's); STDL's was the closer on 20 of the
   21. As loud as before. Cutscenes with music took 1.0-1.7% less work on
   an STE; 0x40, 1.5s of work, 3% more.
-  - Six scenes have a tempo of their own, which STDL v1.42.2 cannot be
-    told: `setTempo` writes it into the module's first row as an `Fxx`.
-    `STDL_TempoModule`, written in STDL for this and not released yet,
-    replaces it.
+  - Six scenes have a tempo of their own, set with `STDL_TempoModule`
+    as the module starts (STDL v1.43.0, written for this; until then it
+    went into the module's first row as an `Fxx`).
   - No sound effect starts while a module plays, in this game; one still
     ringing as a scene opens is cut by the fourth channel's first note.
 - **The credits' module plays to their end.** They ask for track 1009,

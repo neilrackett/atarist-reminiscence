@@ -25,9 +25,7 @@ extern "C" {
 // overflows a byte).
 struct ModPlayer_impl {
 	enum {
-		BASE_TEMPO = 125,
-		HEADER_SIZE = 1084,          // the patterns start here
-		ORDER_TABLE = 952
+		BASE_TEMPO = 125
 	};
 
 	uint8_t *_data;                      // the file, played where it lies
@@ -37,37 +35,13 @@ struct ModPlayer_impl {
 		: _data(0), _mod(0) {
 	}
 
-	bool load(File *f, int tempo) {
+	bool load(File *f) {
 		const uint32_t size = f->size();
 		_data = (uint8_t *)malloc(size);
-		if (!_data) {
-			return false;
+		if (_data && f->read(_data, size) == size) {
+			_mod = STDL_ModuleFromMemory(_data, size);
 		}
-		if (size <= HEADER_SIZE || f->read(_data, size) != size || !(_mod = STDL_ModuleFromMemory(_data, size))) {
-			return false;
-		}
-		if (tempo != BASE_TEMPO) {
-			setTempo(tempo);
-		}
-		return true;
-	}
-
-	// Six of the scenes have a tempo of their own, and STDL starts every
-	// module at 125: the tempo goes in as the first row's own command,
-	// in a channel that has none there, or only the filter's (E0x),
-	// which plays nothing. Every one of the six modules has such a
-	// channel.
-	void setTempo(int tempo) {
-		uint8_t *note = _data + HEADER_SIZE + ((uint32_t)(_data[ORDER_TABLE] & 127) << 10);
-		for (int i = 0; i < 4; ++i, note += 4) {
-			const uint16_t effect = READ_BE_UINT16(note + 2) & 0xFFF;
-			if (effect == 0 || (effect & 0xFF0) == 0xE00) {
-				note[2] = (note[2] & 0xF0) | 0xF;
-				note[3] = tempo;
-				return;
-			}
-		}
-		info("Music: no room for tempo %d", tempo);
+		return _mod != 0;
 	}
 
 	void unload() {
@@ -762,13 +736,15 @@ void ModPlayer::play(int num, int tempo) {
 	if (tempo < 32) {
 		tempo = ModPlayer_impl::BASE_TEMPO;
 	}
-	if (_impl->load(&f, tempo)) {
+	if (_impl->load(&f)) {
 		// A device the idle pause had stopped runs no tick, so no
 		// first note either. A sound effect still ringing on voice 3
 		// goes on until the fourth channel's first note.
 		STDL_ResumeVoices();
 		STDL_VolumeModule(ST_musicVolume());
 		STDL_PlayModule(_impl->_mod, -1);
+		// six of the scenes have a tempo of their own
+		STDL_TempoModule(tempo);
 		_playing = true;
 		info("Music: %s at tempo %d", name, tempo);
 	} else {
