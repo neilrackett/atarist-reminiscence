@@ -91,7 +91,7 @@ and the port moves to it in a commit of its own ("STDL v1.15.3: ..."),
 measured like any other change. A release is an annotated `v*` tag on
 STDL's `main`: its workflow rebuilds the rolling `latest` release's
 files, and the port pins the submodule to the tag and builds the
-library itself. It is on v1.31.0 (November 2026). v1.22.0 released
+library itself. It is on v1.42.2 (December 2026). v1.22.0 released
 STDL's SDL2 add-on (`stdl/addons/sdl2`, `stdl/docs/sdl2.md`), which
 the 030 build draws through; until then it had been pinned to the
 add-on's branch, untagged, so that what the move found could be fixed
@@ -124,7 +124,15 @@ against 22.65 on a Falcon. v1.31.0 added names to STDL's SDL 1.2
 shim, which no build of the game links: `FLASHBAK.TOS`,
 `FBACK030.TOS` and `FBACKEXP.TOS` came out byte for byte as on
 v1.30.0 but for the version in the start-up line, so nothing was
-measured again. `git -C stdl fetch --tags` exits
+measured again. v1.42.2, eighteen releases on, needed no change here
+and drew the same everywhere: ten replays in 321,840ms against 321,995 on a
+plain ST. Its mixer passes over voices that are playing nothing, so
+cutscenes with music took 3.8% less work on an STE; a frame of the 030
+build took 1.9% more on both machines, in the add-on's presents. It
+sets a Falcon on RGB to lines of 320 pixels, where they were 384. It
+also has things this port still does itself, not looked into:
+ProTracker modules on the voices (`STDL_Module`, against
+`mod_player.cpp`'s sequencer). `git -C stdl fetch --tags` exits
 non-zero once `latest` has moved ("would clobber"); add `--force`. To
 measure a library change before its release, copy the changed files
 into `stdl/` for one build and put them back with `git -C stdl
@@ -681,9 +689,9 @@ the ST quantises them to 16.
   more:
   - the mode: TT Low, 480 lines, on a TT; on a Falcon 8 bits on VGA
     (320x240, the VIDEL doubling the lines) or on RGB and a TV (240
-    lines in overscan, a 384-pixel line with the picture centred, PAL
-    or NTSC as the desktop had it). A mono monitor, TT High on a TT,
-    is refused with a message;
+    lines of 320 pixels, PAL or NTSC as the desktop had it; until
+    v1.42.2 a 384-pixel line in overscan). A mono monitor, TT High on a
+    TT, is refused with a message;
   - two or three pages in ST-RAM (`STDL_SDL2_HINT_PAGES`), the 256 colours, the VBL rate
     measured after the mode set, and the keyboard and pads with the
     mode (`STDL_OpenInput`, which STDL v1.18.0 added for this build, is
