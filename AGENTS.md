@@ -46,7 +46,8 @@ shape's primitives), `graphics.cpp` (shadow fills and the ellipse
 spans the cache keeps), `resource.cpp` (`UNPACKED\`, the bank arena, resident monster
 sprites), `video.cpp` (the room decode, the room cache, the block restore
 and the frame begin and end), `mixer.cpp` and `mod_player.cpp` (ProTracker
-modules on an STE's DMA sound through STDL's voices, YM streams from
+modules on an STE's DMA sound through STDL's player, `STDL_Module`,
+YM streams from
 `MUSIC\*.STM` on a plain ST). `docs/configuration.md` lists the `RS.CFG`
 options a player sees; the hidden ones (`record=`, `replay=`, `ab=`...)
 are in `src/intern.h`.
@@ -129,10 +130,9 @@ and drew the same everywhere: ten replays in 321,840ms against 321,995 on a
 plain ST. Its mixer passes over voices that are playing nothing, so
 cutscenes with music took 3.8% less work on an STE; a frame of the 030
 build took 1.9% more on both machines, in the add-on's presents. It
-sets a Falcon on RGB to lines of 320 pixels, where they were 384. It
-also has things this port still does itself, not looked into:
-ProTracker modules on the voices (`STDL_Module`, against
-`mod_player.cpp`'s sequencer). `git -C stdl fetch --tags` exits
+sets a Falcon on RGB to lines of 320 pixels, where they were 384. Its
+module player and its staged colours are the port's since then
+("STDL's player, staged colours", below). `git -C stdl fetch --tags` exits
 non-zero once `latest` has moved ("would clobber"); add `--force`. To
 measure a library change before its release, copy the changed files
 into `stdl/` for one build and put them back with `git -C stdl
@@ -420,6 +420,38 @@ restoring blocks about 5.5%.
   030 build, 57K more library code. Not adopted.
 
 Each of these was measured and left for later:
+**STDL's player, staged colours** (December 2026, after that round; both
+change what is heard and seen, not the pixels: every replay and every
+bench cutscene drew what the references draw):
+- **The modules play through `STDL_Module`**, upstream's sequencer left
+  to the desktop build. Against libmodplug over the game's 21 modules,
+  7.4% of the old one's ticks sounded clearly different and 1.3% of
+  STDL's (it has the pattern delay, starts samples on the right rows,
+  and its vibrato is ProTracker's); STDL's was the closer on 20 of the
+  21. As loud as before. Cutscenes with music took 1.0-1.7% less work on
+  an STE; 0x40, 1.5s of work, 3% more.
+  - Six scenes have a tempo of their own, which STDL v1.42.2 cannot be
+    told: `setTempo` writes it into the module's first row as an `Fxx`.
+    `STDL_TempoModule`, written in STDL for this and not released yet,
+    replaces it.
+  - No sound effect starts while a module plays, in this game; one still
+    ringing as a scene opens is cut by the fourth channel's first note.
+- **The credits' module plays to their end.** They ask for track 1009,
+  a digital soundtrack the Amiga has not got, 40 seconds in, and on an
+  STE that stopped the module: silence to the end, five minutes.
+  `playMusic` now ignores a number that is no track. The credits never
+  skip a frame, so with the music's mixing they last 381s on an STE,
+  where they took 321.
+- **The colours are staged** (`STDL_StagePalette`): written first thing
+  in the next VBL's blanking, where they had gone in wherever the beam
+  was. By Hatari's trace of the colour registers, over the frames of
+  three cutscenes in which a colour changed, the change fell inside the
+  picture in 153 of 249 on an ST and 187 of 227 on an STE, a split
+  across it for that frame; none do now. A page with new colours
+  stages them and waits for the VBL, border or not, so the two paths in
+  `copyRectPlanar` are one. A recording of a level's start, frame by
+  frame, had no picture in another's colours. It costs 0.1% (a VBL slot).
+
 
 1. **Game logic, about 17% of a Death Tower frame in two functions**:
    `pge_process` 12% (with `pge_execute`, `pge_setupAnim` and
@@ -492,7 +524,8 @@ Each of these was measured and left for later:
    set-up and walk in asm might take 10-15% off those frames.
 2. **A table-driven row header** in the span cores: about 25-30 of a
    row's ~364 cycles, about 2% of the intro.
-3. **The module tick**, upstream's sequencer, about 4% of an STE.
+3. **The module tick** was about 4% of an STE with upstream's
+   sequencer; STDL's has not been profiled on its own.
 4. **Booster:** every polygon's spans precomputed in `UNPACKED\`, for
    the first frames of each part (4MB machines only;
    `tools/make-unpacked.py` and RExtract must agree byte for byte).

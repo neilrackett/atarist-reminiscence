@@ -141,28 +141,17 @@ void SystemStub_STDL::copyRectPlanar(int x, int y, int w, int h, const uint8_t *
 		// other's colours (the intro's corridor in brown, its
 		// jungle in red). Black between them instead: the registers
 		// go black, the page goes up, and its colours follow at the
-		// next VBL. One black frame at a cut.
+		// next VBL (the colours are staged, init). One black frame at
+		// a cut.
 		_cutPending = false;
 		STDL_Colour black[16];
 		memset(black, 0, sizeof(black));
-		// with a border open STDL holds palette writes for the next
-		// VBL's blanking, so they go in before the wait (as below)
-		if (!_ovscOpen) {
-			STDL_WaitVBL();
-		}
 		setHwColours(black);
-		if (_ovscOpen) {
-			STDL_WaitVBL();
-		}
+		STDL_WaitVBL();
 		_hwDirty = false;               // not before the page
 		copyRectPlanar(x, y, w, h, layer);
-		if (!_ovscOpen) {
-			STDL_WaitVBL();
-		}
 		writeHwPalette();
-		if (_ovscOpen) {
-			STDL_WaitVBL();
-		}
+		STDL_WaitVBL();
 		return;
 	}
 	const int gx0 = x >> 4;
@@ -213,24 +202,18 @@ void SystemStub_STDL::copyRectPlanar(int x, int y, int w, int h, const uint8_t *
 		// ST_beamSync instead.
 		//
 		// A new page's colours go in at the same VBL, border or
-		// not. Written after the copy (updateScreen), they reached
+		// not: staged before the wait, in the registers after it.
+		// Written after the copy (updateScreen), they reached
 		// the screen up to a frame after the picture: a level's
 		// first room showed in the colours put back from before its
 		// opening cutscene, all or part of one frame depending on
-		// where the copy met the VBL. With a border open STDL holds
-		// the write for the next VBL's blanking, so it is made
-		// before the wait; without one it goes straight to the
-		// registers, so after it, in the blanking before the
-		// picture starts.
+		// where the copy met the VBL.
 		// Only a page that brings new colours waits without a
 		// border: scene changes, not frames.
-		if (_ovscOpen && _hwDirty) {
-			writeHwPalette();
-		}
-		STDL_WaitVBL();
 		if (_hwDirty) {
 			writeHwPalette();
 		}
+		STDL_WaitVBL();
 	}
 	if (_dblBuf && h >= 32 && groups >= 8 && _srcW == kSTLayerW
 	    && STDL_GetMachineInfo()->has_blitter) {
@@ -303,6 +286,10 @@ void SystemStub_STDL::init(const char *title, int w, int h, bool fullscreen, int
 	if (!_screen) {
 		error("STDL_SetVideoMode failed");
 	}
+	// Colours go to the registers in the next VBL's blanking, first of
+	// all that the VBL does, not where they are set: a fade's step or a
+	// scene's new colours reached the beam in the middle of a frame.
+	STDL_StagePalette(1);
 	_shadow = 0;
 	_shadowValid = false;
 	_fillTop = kFillScreensTop;
@@ -795,14 +782,12 @@ void SystemStub_STDL::updateScreen(int shakeOffset) {
 		buildRemap();
 	}
 	if (_dblBuf) {
-		// the palette goes in after the flip, at the top of the
-		// frame it belongs to: written first, it would recolour the
-		// old picture until the VBL
+		// staged, the colours land in the blank that shows the page
 		const uint8_t *shown = _screen->pixels;
-		STDL_Flip();
 		if (_hwDirty) {
 			writeHwPalette();
 		}
+		STDL_Flip();
 		if (_screen->pixels != shown) {
 			syncPages(shown);
 		}

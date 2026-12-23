@@ -15,9 +15,70 @@ extern "C" {
 #include <stdl/stdl.h>
 }
 #include <mint/osbind.h>
-#endif
 
-#ifdef USE_MODPLUG
+// A machine with DMA sound plays the modules through STDL's ProTracker
+// player, on the voice device's four voices. The sequencer below, the
+// desktop's without libmodplug, had done it until December 2026: against
+// libmodplug over the game's 21 modules, 7.4% of its ticks sounded
+// clearly different where 1.3% of STDL's do (it leaves the pattern
+// delay out, starts samples on the wrong rows, and its vibrato's sine
+// overflows a byte).
+struct ModPlayer_impl {
+	enum {
+		BASE_TEMPO = 125,
+		HEADER_SIZE = 1084,          // the patterns start here
+		ORDER_TABLE = 952
+	};
+
+	uint8_t *_data;                      // the file, played where it lies
+	STDL_Module *_mod;
+
+	ModPlayer_impl()
+		: _data(0), _mod(0) {
+	}
+
+	bool load(File *f, int tempo) {
+		const uint32_t size = f->size();
+		_data = (uint8_t *)malloc(size);
+		if (!_data) {
+			return false;
+		}
+		if (size <= HEADER_SIZE || f->read(_data, size) != size || !(_mod = STDL_ModuleFromMemory(_data, size))) {
+			return false;
+		}
+		if (tempo != BASE_TEMPO) {
+			setTempo(tempo);
+		}
+		return true;
+	}
+
+	// Six of the scenes have a tempo of their own, and STDL starts every
+	// module at 125: the tempo goes in as the first row's own command,
+	// in a channel that has none there, or only the filter's (E0x),
+	// which plays nothing. Every one of the six modules has such a
+	// channel.
+	void setTempo(int tempo) {
+		uint8_t *note = _data + HEADER_SIZE + ((uint32_t)(_data[ORDER_TABLE] & 127) << 10);
+		for (int i = 0; i < 4; ++i, note += 4) {
+			const uint16_t effect = READ_BE_UINT16(note + 2) & 0xFFF;
+			if (effect == 0 || (effect & 0xFF0) == 0xE00) {
+				note[2] = (note[2] & 0xF0) | 0xF;
+				note[3] = tempo;
+				return;
+			}
+		}
+		info("Music: no room for tempo %d", tempo);
+	}
+
+	void unload() {
+		STDL_FreeModule(_mod);       // stops it first; NULL is allowed
+		_mod = 0;
+		free(_data);
+		_data = 0;
+	}
+};
+
+#elif defined(USE_MODPLUG)
 #include <libmodplug/modplug.h>
 
 struct ModPlayer_impl {
@@ -138,14 +199,6 @@ struct ModPlayer_impl {
 		int retriggerCounter;
 		int delayCounter;
 		int cutCounter;
-#ifdef ATARIST
-		// the STDL voice this track plays on: a (re)start is due, and
-		// what the voice was last given
-		bool trigger;
-		bool voiceOn;
-		int voiceFreq;
-		uint8_t voiceVol;
-#endif
 	};
 
 	bool _playing;
@@ -177,35 +230,11 @@ struct ModPlayer_impl {
 	void handleEffect(int trackNum, bool tick);
 	void mixSamples(int16_t *buf, int len);
 	bool mix(int16_t *buf, int len);
-#ifdef ATARIST
-	uint16_t _stTickAcc;
-	int _stVolFor;               // the music_volume _stVol is built for
-	uint8_t _stVol[65];          // module volume -> voice volume
-	void stStart();
-	void stStop();
-	void stTick();
-	void stSyncVoices();
-	void stStartVoice(int v, Track *tk, uint8_t vol);
-#endif
 };
 
 ModPlayer_impl::ModPlayer_impl()
 	: _playing(false) {
 	memset(&_modInfo, 0, sizeof(_modInfo));
-}
-
-// PAULA_FREQ / period. On the ST the sequencer runs in the voice tick,
-// where a 32-bit divide is a library call, several hundred cycles, and
-// the busiest modules change pitch 150 times a second. The quotient
-// fits a word for any period from 55 up, so divu.w does it there; a
-// period below that (a slide gone past any note) keeps the division.
-static int periodFreq(int period) {
-#ifdef ATARIST
-	if (period >= 55 && period <= 0xFFFF) {
-		return STDL_DivU16(ModPlayer_impl::PAULA_FREQ, period);
-	}
-#endif
-	return ModPlayer_impl::PAULA_FREQ / period;
 }
 
 uint16_t ModPlayer_impl::findPeriod(uint16_t period, uint8_t fineTune) const {
@@ -214,20 +243,8 @@ uint16_t ModPlayer_impl::findPeriod(uint16_t period, uint8_t fineTune) const {
 			return fineTune * 36 + p;
 		}
 	}
-#ifdef ATARIST
-	// This runs in the voice tick, in VBL context, where error() and
-	// its log write cannot: take the nearest note instead.
-	int best = 0;
-	for (int p = 1; p < 36; ++p) {
-		if (ABS(ModPlayer::_periodTable[p] - period) < ABS(ModPlayer::_periodTable[best] - period)) {
-			best = p;
-		}
-	}
-	return fineTune * 36 + best;
-#else
 	error("Invalid period=%d", period);
 	return 0;
-#endif
 }
 
 void ModPlayer_impl::init(const int rate) {
@@ -279,13 +296,6 @@ bool ModPlayer_impl::load(File *f) {
 			si->data = (int8_t *)malloc(si->len);
 			if (si->data) {
 				f->read(si->data, si->len);
-#ifdef ATARIST
-			} else {
-				// Short of memory: reading on would load the rest of
-				// the file into the wrong samples, so the module is
-				// given up and the caller plays the YM track instead.
-				return false;
-#endif
 			}
 		}
 	}
@@ -327,15 +337,12 @@ void ModPlayer_impl::handleNote(int trackNum, uint32_t noteData) {
 		tk->sample = &_modInfo.samples[sampleNum - 1];
 		tk->volume = tk->sample->volume;
 		tk->pos = 0;
-#ifdef ATARIST
-		tk->trigger = true;
-#endif
 	}
 	if (samplePeriod != 0) {
 		tk->periodIndex = findPeriod(samplePeriod, tk->sample->fineTune);
 		if ((effectData >> 8) != 0x3 && (effectData >> 8) != 0x5) {
 			tk->period = ModPlayer::_periodTable[tk->periodIndex];
-			tk->freq = periodFreq(tk->period);
+			tk->freq = PAULA_FREQ / tk->period;
 		} else {
 			tk->portamento = ModPlayer::_periodTable[tk->periodIndex];
 		}
@@ -369,7 +376,7 @@ void ModPlayer_impl::applyVibrato(int trackNum) {
 	Track *tk = &_tracks[trackNum];
 	int vib = tk->vibratoAmp * sineWaveTable[tk->vibratoPos] / 128;
 	if (tk->period + vib != 0) {
-		tk->freq = periodFreq(tk->period + vib);
+		tk->freq = PAULA_FREQ / (tk->period + vib);
 	}
 	tk->vibratoPos += tk->vibratoSpeed;
 	if (tk->vibratoPos >= 64) {
@@ -386,7 +393,7 @@ void ModPlayer_impl::applyPortamento(int trackNum) {
 		tk->period = MAX(tk->period - tk->portamentoSpeed, tk->portamento);
 	}
 	if (tk->period != 0) {
-		tk->freq = periodFreq(tk->period);
+		tk->freq = PAULA_FREQ / tk->period;
 	}
 }
 
@@ -409,7 +416,7 @@ void ModPlayer_impl::handleEffect(int trackNum, bool tick) {
 				period = ModPlayer::_periodTable[tk->periodIndex + effectY];
 				break;
 			}
-			tk->freq = periodFreq(period);
+			tk->freq = PAULA_FREQ / period;
 		}
 		break;
 	case 0x1: // portamento up
@@ -418,7 +425,7 @@ void ModPlayer_impl::handleEffect(int trackNum, bool tick) {
 			if (tk->period < 113) { // note B-3
 				tk->period = 113;
 			}
-			tk->freq = periodFreq(tk->period);
+			tk->freq = PAULA_FREQ / tk->period;
 		}
 		break;
 	case 0x2: // portamento down
@@ -427,7 +434,7 @@ void ModPlayer_impl::handleEffect(int trackNum, bool tick) {
 			if (tk->period > 856) { // note C-1
 				tk->period = 856;
 			}
-			tk->freq = periodFreq(tk->period);
+			tk->freq = PAULA_FREQ / tk->period;
 		}
 		break;
 	case 0x3: // tone portamento
@@ -466,9 +473,6 @@ void ModPlayer_impl::handleEffect(int trackNum, bool tick) {
 	case 0x9: // set sample offset
 		if (!tick) {
 			tk->pos = effectXY << (8 + FRAC_BITS);
-#ifdef ATARIST
-			tk->trigger = true;
-#endif
 		}
 		break;
 	case 0xA: // volume slide
@@ -507,7 +511,7 @@ void ModPlayer_impl::handleEffect(int trackNum, bool tick) {
 				if (tk->period < 113) { // B-3 note
 					tk->period = 113;
 				}
-				tk->freq = periodFreq(tk->period);
+				tk->freq = PAULA_FREQ / tk->period;
 			}
 			break;
 		case 0x2: // fineslide down
@@ -516,7 +520,7 @@ void ModPlayer_impl::handleEffect(int trackNum, bool tick) {
 				if (tk->period > 856) { // C-1 note
 					tk->period = 856;
 				}
-				tk->freq = periodFreq(tk->period);
+				tk->freq = PAULA_FREQ / tk->period;
 			}
 			break;
 		case 0x6: // loop pattern
@@ -548,9 +552,6 @@ void ModPlayer_impl::handleEffect(int trackNum, bool tick) {
 			} else {
 				if (tk->retriggerCounter == 0) {
 					tk->pos = 0;
-#ifdef ATARIST
-					tk->trigger = true;
-#endif
 					tk->retriggerCounter = effectY;
 					debug(DBG_MOD, "retrigger sample=%d _songSpeed=%d", effectY, _songSpeed);
 				}
@@ -658,7 +659,6 @@ void ModPlayer_impl::handleTick() {
 	}
 }
 
-#ifndef ATARIST
 void ModPlayer_impl::mixSamples(int16_t *buf, int samplesLen) {
 	for (int i = 0; i < NUM_TRACKS; ++i) {
 		Track *tk = &_tracks[i];
@@ -722,136 +722,6 @@ bool ModPlayer_impl::mix(int16_t *buf, int len) {
 	}
 	return _playing;
 }
-#else
-// On the ST the software mixer above is replaced by the STDL_Voice
-// device on an STE: four hardware-mixed voices, Paula-style, which is
-// what a four-channel module is written for. The sequencer runs as
-// ever - notes, effects, speed - but from the device's voice tick, and
-// after each tick the voices are told what changed: a note (re)started,
-// a new pitch (vibrato, portamento, arpeggio) or a new volume.
-
-static void stModTick(void *ud) {
-	((ModPlayer_impl *)ud)->stTick();
-}
-
-void ModPlayer_impl::stStart() {
-	_stTickAcc = 0;
-	_stVolFor = -1;              // built on the first tick
-	ST_setVoiceTick(stModTick, this);  // resumes the device too
-}
-
-void ModPlayer_impl::stStop() {
-	// the tick first - it reads the module - then the voices, which
-	// read the samples, and only then may unload free either
-	ST_setVoiceTick(0, 0);
-	for (int i = 0; i < NUM_TRACKS; ++i) {
-		if (i == 3 && g_stSfxVoice3 != 0) {
-			continue;            // a sound effect's, not ours
-		}
-		STDL_StopVoice(i);
-	}
-}
-
-// The voice tick comes 50 times a second, which is tempo 125; the
-// sequencer runs tempo/125 ticks for each, so the few scenes at 107 to
-// 155 land their ticks on the same 20ms grid rather than between.
-//
-// Two sequencer ticks in one VBL (a tempo over 125) are synced to the
-// voices once, after both: what the first set, the second overwrites
-// before the mixer runs, and a trigger waits for the sync either way.
-void ModPlayer_impl::stTick() {
-	bool ticked = false;
-	_stTickAcc = (uint16_t)(_stTickAcc + _songTempo);
-	while (_stTickAcc >= BASE_TEMPO && _playing) {
-		_stTickAcc = (uint16_t)(_stTickAcc - BASE_TEMPO);
-		handleTick();
-		ticked = true;
-	}
-	if (ticked) {
-		stSyncVoices();
-	}
-}
-
-// start a voice where the track's sample starts, the sample offset
-// effect (9xx) included
-void ModPlayer_impl::stStartVoice(int v, Track *tk, uint8_t vol) {
-	const SampleInfo *si = tk->sample;
-	// a sample that cannot play leaves the voice stopped
-	if (!ST_playPaulaVoice(v, si->data, si->len, si->repeatPos, si->repeatLen,
-	                       (uint32_t)tk->pos >> FRAC_BITS, (uint32_t)MAX(tk->freq, 0), vol)) {
-		tk->voiceOn = false;
-		return;
-	}
-	tk->voiceOn = true;
-	tk->voiceFreq = tk->freq;
-	tk->voiceVol = vol;
-}
-
-void ModPlayer_impl::stSyncVoices() {
-	// The module's volume scaled by music_volume. A voice at 64 is
-	// half the output, so four channels there would be twice as loud
-	// as an effect; at the default 50 a channel peaks at 16, and all
-	// four together where one effect does. Measured on the title
-	// track that is close to the YM stream's level at the same
-	// setting (at 32 a channel it was 9dB over it). A table, rebuilt
-	// when the setting moves: worked out per channel per tick it was
-	// a __mulsi3 and a divide each, 1.6% of an STE.
-	if (_stVolFor != g_options.music_volume) {
-		// v * volume / 200 for v up to 64, stepped rather than
-		// multiplied and divided: this is the VBL, and 65 of each
-		// were library calls, a few milliseconds of it
-		_stVolFor = g_options.music_volume;
-		int q = 0, r = 0;
-		for (int v = 0; v <= 64; ++v) {
-			_stVol[v] = (uint8_t)q;
-			r += _stVolFor;
-			while (r >= 200) {
-				r -= 200;
-				++q;
-			}
-		}
-	}
-	for (int i = 0; i < NUM_TRACKS; ++i) {
-		Track *tk = &_tracks[i];
-		if (i == 3 && g_stSfxVoice3 != 0) {
-			// a sound effect has the voice: the channel sits out until
-			// it ends, and comes back with its next note - a note due
-			// meanwhile is dropped, or it would sound when the effect
-			// ended, off the beat
-			if (g_stSfxVoice3 == 2 || STDL_VoiceActive(3)) {
-				tk->voiceOn = false;
-				tk->trigger = false;
-				continue;
-			}
-			g_stSfxVoice3 = 0;
-		}
-		if (!tk->sample || !tk->sample->data || tk->delayCounter != 0) {
-			// no sample yet, or a note held back (EDx): silent, as the
-			// software mixer leaves a delayed track; the note starts
-			// when the delay runs out
-			if (tk->voiceOn) {
-				STDL_StopVoice(i);
-				tk->voiceOn = false;
-			}
-			continue;
-		}
-		const uint8_t vol = _stVol[MIN<int>(tk->volume, 64)];
-		if (tk->trigger) {
-			tk->trigger = false;
-			stStartVoice(i, tk, vol);
-		} else if (tk->voiceOn) {
-			if (tk->freq != tk->voiceFreq && tk->freq > 0) {
-				STDL_SetVoiceFreq(i, (uint32_t)tk->freq);
-				tk->voiceFreq = tk->freq;
-			}
-			if (vol != tk->voiceVol) {
-				STDL_SetVoiceVolume(i, vol);
-				tk->voiceVol = vol;
-			}
-		}
-	}
-}
-#endif
 #endif
 
 ModPlayer::ModPlayer(Mixer *mixer, FileSystem *fs)
@@ -888,17 +758,23 @@ void ModPlayer::play(int num, int tempo) {
 		info("Music: %s left out, %ldK free", name, (long)Malloc(-1) >> 10);
 		return;
 	}
-	if (_impl->load(&f)) {
-		// 0, the title's call, means no tempo of the scene's own
-		_impl->_songTempo = (tempo >= 32) ? tempo : (int)ModPlayer_impl::BASE_TEMPO;
-		_impl->_repeatIntro = false;   // a PC-data fix; these are the Amiga's modules
-		_impl->stStart();
+	// 0, the title's call, means no tempo of the scene's own
+	if (tempo < 32) {
+		tempo = ModPlayer_impl::BASE_TEMPO;
+	}
+	if (_impl->load(&f, tempo)) {
+		// A device the idle pause had stopped runs no tick, so no
+		// first note either. A sound effect still ringing on voice 3
+		// goes on until the fourth channel's first note.
+		STDL_ResumeVoices();
+		STDL_VolumeModule(ST_musicVolume());
+		STDL_PlayModule(_impl->_mod, -1);
 		_playing = true;
-		info("Music: %s at tempo %d", name, _impl->_songTempo);
+		info("Music: %s at tempo %d", name, tempo);
 	} else {
 		// not playing, so stop() would never free what it did get
+		info("Music: %s not played: %s", name, _impl->_data ? STDL_GetError() : "does not fit in memory");
 		_impl->unload();
-		info("Music: %s does not fit in memory", name);
 	}
 #else
 	if (num * 2 < _namesCount) {
@@ -924,9 +800,7 @@ void ModPlayer::play(int num, int tempo) {
 
 void ModPlayer::stop() {
 	if (_playing) {
-#ifdef ATARIST
-		_impl->stStop();
-#else
+#ifndef ATARIST
 		_mix->setPremixHook(0, 0);
 #endif
 		_impl->unload();

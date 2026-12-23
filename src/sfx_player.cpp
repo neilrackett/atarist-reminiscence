@@ -116,10 +116,14 @@ void SfxPlayer::playSample(int channel, const uint8_t *sampleData, uint16_t peri
 	si->pos = 0;
 	si->data = sampleData;
 #ifdef ATARIST
-	// hand the trigger straight to the hardware-mixed voice, with the
-	// loop rules the module player shares (mixer.cpp)
-	ST_playPaulaVoice(channel, (const int8_t *)si->data, si->len, si->loopPos, si->loopLen,
-	                  0, si->freq, si->vol);
+	// Hand the trigger straight to the hardware-mixed voice. The
+	// software mixer wraps at the loop's end on the first pass too, so a
+	// looping sample's first stretch ends there rather than at len; a
+	// repeat of one word or less is Paula's "no loop". A sample that
+	// cannot play silences the voice, as an empty one does a channel.
+	const bool looping = (si->loopLen > 2);
+	STDL_SetVoice(channel, (const int8_t *)si->data, looping ? si->loopPos + si->loopLen : si->len,
+	              looping ? si->loopPos : 0, looping ? si->loopLen : 0, si->freq, MIN<int>(si->vol, 64));
 #endif
 }
 

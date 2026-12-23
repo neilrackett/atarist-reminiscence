@@ -16,8 +16,9 @@ extern "C" {
 #include <mint/osbind.h>
 
 // Sound effects on the STE: voice 3 of the STDL_Voice mixer, so
-// they coexist with the SfxPlayer music on voices 0-2, and a module
-// lends them its fourth channel (see ATARIST_playSample). If the voice
+// they coexist with the SfxPlayer music on voices 0-2. A module takes
+// all four voices, and no effect starts while one plays: modules are
+// for the cutscenes and the title, and those have none. If the voice
 // device is not open (it failed, or a plain ST) fall back to a raw
 // one-shot DMA sample - resampled and volume-scaled into a scratch
 // buffer, since the bare DMA does neither.
@@ -87,13 +88,13 @@ static const uint8_t *ATARIST_volumeTable(uint8_t volume) {
  * library to pause and cancel dozens of times a minute during play
  * for nothing.
  *
- * Never while a sequencer owns the voice tick, though - a module, or
- * the action music. A paused device runs no tick, so a song that
- * went quiet for two seconds would never play its next note.
+ * Never while music plays, though - a module, or the action music.
+ * A paused device runs no tick, so a song that went quiet for two
+ * seconds would never play its next note.
  */
 enum { kVoiceIdlePauseMs = 2000 };
 
-static volatile bool _stVoiceSeq;    // a sequencer is on the voice tick
+static volatile bool _stVoiceSeq;    // the action music is on the voice tick
 static uint32_t _stIdleSince;        // when the voices went quiet; 0 = not idle
 static bool _stIdleAsked;            // a pause has been asked for since
 static void (*_stTickFn)(void *);
@@ -108,8 +109,9 @@ static void ST_voiceTick(void *) {
 	--g_stInTick;
 }
 
-// Every sequencer installs and removes its tick here, so the pause
-// above knows when to keep out. The tick is off while the function
+// The action music installs and removes its tick here (a module's is
+// STDL's own, STDL_PlayModule), so the pause above knows when to keep
+// out. The tick is off while the function
 // and its data change, or a VBL between the two stores could call
 // one with the other's. A paused device runs no tick, so installing
 // one resumes it: the action music's first note is played by its
@@ -129,7 +131,7 @@ void ATARIST_mixerTick() {
 	if (!STDL_VoicesOpen()) {
 		return;
 	}
-	if (_stVoiceSeq) {
+	if (_stVoiceSeq || STDL_PlayingModule()) {
 		_stIdleSince = 0;
 		_stIdleAsked = false;
 		return;
@@ -150,8 +152,6 @@ void ATARIST_mixerTick() {
 	}
 }
 
-volatile uint8_t g_stSfxVoice3;      // see ATARIST_playSample, and mixer.h
-
 static void ATARIST_playSample(const uint8_t *data, uint32_t len, uint16_t freq, uint8_t volume) {
 	// ste_sound=false means no sampled sound at all. Without this the
 	// option only skips the voice device, and every effect then falls
@@ -169,14 +169,8 @@ static void ATARIST_playSample(const uint8_t *data, uint32_t len, uint16_t freq,
 		// and a guarded call leaves the device stopped later with no
 		// error and no sound.
 		STDL_ResumeVoices();
-		// A module playing on the voices has voice 3 for its fourth
-		// channel; the effect takes it, and the channel sits out until
-		// the effect ends (mod_player.cpp). Marked before the voice is
-		// set, so a tick between the two cannot hand it back.
-		g_stSfxVoice3 = 2;
 		STDL_SetVoice(3, (const int8_t *)data, len, 0, 0, freq,
 		              (volume > 64) ? 64 : volume);
-		g_stSfxVoice3 = 1;
 		return;
 	}
 	if (!ATARIST_dmaSample()) {
@@ -263,6 +257,16 @@ bool ST_musicStem(int num, char *out) {
 	return true;
 }
 
+// music_volume, a percentage, as STDL's players take it: 0..128. The YM
+// has its volume registers scaled by it. A module's channel at its own
+// full volume is a voice at 32 for 128, where an effect is at 64: at the
+// default 50 a channel peaks at 16, and all four together where one
+// effect does. Measured on the title track, that is close to the YM
+// stream's level at the same setting.
+int ST_musicVolume() {
+	return (g_options.music_volume * 128) / 100;
+}
+
 static bool ATARIST_playMusic(int num) {
 	char stem[16];
 	// Music is on by default, so a copy with no MUSIC\ at all is the
@@ -296,18 +300,17 @@ static bool ATARIST_playMusic(int num) {
 	}
 	_ymMusic = m;
 	_ymTrack = num;
-	// STDL scales the YM volume registers on the fly, 0..128 for
-	// mute..full; the option is a percentage. Set here rather than
-	// once at init so the value is read when the music does play,
-	// whichever order the devices came up in.
-	STDL_VolumeMusic((g_options.music_volume * 128) / 100);
+	// Set here rather than once at init so the value is read when the
+	// music does play, whichever order the devices came up in.
+	STDL_VolumeMusic(ST_musicVolume());
 	STDL_PlayMusic(_ymMusic, -1);    // loop until the scene ends
 	return true;
 }
 
 void Mixer::ST_setMusicVolume(int percent) {
 	g_options.music_volume = percent;
-	STDL_VolumeMusic((percent * 128) / 100);
+	STDL_VolumeMusic(ST_musicVolume());
+	STDL_VolumeModule(ST_musicVolume());
 }
 
 // Any YM (.STM) or module (.MOD) track in MUSIC\: they come from the
@@ -322,37 +325,6 @@ int Mixer::ST_musicKind() {
 		return kMusicMod;
 	}
 	return ST_musicInstalled(false) ? kMusicYm : kMusicOff;
-}
-
-// The loop rules both music players share. The software mixers wrap
-// at the loop's end on the first pass too, so a looping sample's
-// first stretch ends there rather than at len; a repeat of one word
-// or less is Paula's "no loop". A start past the loop's end - a
-// module's 9xx sample offset can land there - wraps back into the loop
-// as the software mixer's position does. STDL starts a voice on its
-// first frame, so a start inside the loop starts at the loop's
-// beginning instead: the right loop, at most one cycle early, where
-// looping only the rest of it changed the loop's length and its note.
-// A sample that cannot play at all silences the voice, as an empty
-// one silences a Paula channel.
-bool ST_playPaulaVoice(int v, const int8_t *data, uint32_t len, uint32_t loopPos, uint32_t loopLen,
-                       uint32_t off, uint32_t freq, int vol) {
-	const bool looping = (loopLen > 2);
-	const uint32_t end = looping ? loopPos + loopLen : len;
-	if (looping && off >= end) {
-		off = loopPos + (off - loopPos) % loopLen;
-	}
-	if (off >= end || freq == 0) {
-		STDL_StopVoice(v);
-		return false;
-	}
-	if (looping && off > loopPos) {
-		off = loopPos;
-	}
-	STDL_ResumeVoices();             // unconditional, see ATARIST_playSample
-	STDL_SetVoice(v, data + off, end - off, looping ? loopPos - off : 0, looping ? loopLen : 0,
-	              freq, (uint8_t)CLIP(vol, 0, 64));
-	return true;
 }
 
 bool Mixer::ST_musicInstalled(bool mod) {
@@ -405,7 +377,6 @@ void Mixer::ST_setSoundQuality(int quality) {
 		return;
 	}
 	STDL_CloseVoices();
-	g_stSfxVoice3 = 0;
 	_stIdleSince = 0;
 	_stIdleAsked = false;
 	ATARIST_openVoices();
@@ -553,6 +524,13 @@ void Mixer::playMusic(int num, int tempo) {
 		}
 	} else { // cutscene
 #ifdef ATARIST
+		// A digital soundtrack's number (MUSIC_TRACK and up) is no track
+		// here: what plays goes on, as it does upstream. The credits ask
+		// for one, and the ending's module stopped there.
+		char stem[16];
+		if (!ST_musicStem(num, stem)) {
+			return;
+		}
 		// The .mod score itself where an STE can play it on its voice
 		// device and the player chose it (music=mod, or true) - else
 		// the YM stream converted from it, which any ST can play. The

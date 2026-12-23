@@ -96,16 +96,10 @@ struct Mixer {
 // track num's name in MUSIC\, GEMDOS 8.3 without the extension;
 // false for a number that is no track (mixer.cpp)
 bool ST_musicStem(int num, char *out);
-// start STDL voice v on a Paula-style sample from `off` bytes in,
-// looping [loopPos, loopPos + loopLen) when that is longer than one
-// word; false when `off` is past the first pass (mixer.cpp)
-bool ST_playPaulaVoice(int v, const int8_t *data, uint32_t len, uint32_t loopPos, uint32_t loopLen,
-                       uint32_t off, uint32_t freq, int vol);
-// a sound effect on voice 3: 0 none, 1 playing, 2 being set up - a
-// module's fourth channel keeps off the voice in both (mixer.cpp)
-extern volatile uint8_t g_stSfxVoice3;
-// STDL_SetVoiceTick for the music players, which keeps the device
-// from pausing under a sequencer (mixer.cpp)
+// music_volume as STDL's music players take it, 0..128 (mixer.cpp)
+int ST_musicVolume();
+// STDL_SetVoiceTick for the action music, which keeps the device from
+// pausing under it (mixer.cpp)
 void ST_setVoiceTick(void (*fn)(void *), void *ud);
 // the YM's version of sound effect `num`, for a machine that cannot
 // play the samples; softVol as Game::playSound's (ym_sfx_st.cpp)
