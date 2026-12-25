@@ -116,11 +116,9 @@ library itself. What its versions have meant here:
 - v1.43.0 has what that player lacked for this game, a tempo set from
   the program, and lets a sound effect borrow a module's voice, which
   nothing here does.
-- The next has `STDL_RESPONSIVE_PIXELS`, a TT's and a Falcon's screen
+- v1.44.0 has `STDL_RESPONSIVE_PIXELS`, a TT's and a Falcon's screen
   without the library's drawing for it: 21.6K less program on every
-  machine. **The submodule is pinned to its commit on STDL's branch
-  `responsive-pixels` until it is released** (December 2026); the port
-  goes to the tag before anything here goes to `main`.
+  machine.
 
 `git -C stdl fetch --tags` exits
 non-zero once `latest` has moved ("would clobber"); add `--force`. A
