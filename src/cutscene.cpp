@@ -10,6 +10,7 @@
 #include "resource.h"
 #include "systemstub.h"
 #include "video_st.h"
+#include "deep_st.h"
 #include "util.h"
 #include "video.h"
 #ifdef ATARIST
@@ -235,6 +236,12 @@ void Cutscene::updateScreen() {
 			}
 			_stub->updateScreen(0);
 			const uint32_t dt = _stub->getTimeStamp() - t0;
+			ST_dumpFrame(_frontPage);
+#ifdef ST_PLANAR
+			if (!(g_options.ab & kAbCutNoPush)) {
+				stCheckShown(_frontPage);
+			}
+#endif
 			_statCopy += dt;
 			_stCur.push = _stLastPush = stSat8(dt);
 #ifndef ST_PLANAR
@@ -309,10 +316,14 @@ void Cutscene::stShow(const uint8_t *page) {
 #endif
 	}
 	_stShowFull = false;
+}
+
 #ifdef ST_PLANAR
-	// replay_hash: the screen must now show the page, every row of it,
-	// which a page's hash cannot tell (the 030 build's frame hashes are
-	// of the screen itself)
+// replay_hash: the screen must now show the page, every row of it,
+// which a page's hash cannot tell (the 030 build's frame hashes are
+// of the screen itself). After updateScreen, which on a TT or a Falcon
+// is what puts it up.
+void Cutscene::stCheckShown(const uint8_t *page) {
 	if (_stHash) {
 		const int row = ST_screenDiffRow(page, 0);
 		++_stScrPushes;
@@ -321,8 +332,8 @@ void Cutscene::stShow(const uint8_t *page) {
 			_stScrBadRow = (int16_t)row;
 		}
 	}
-#endif
 }
+#endif
 #endif
 
 #ifdef ATARIST
@@ -1146,6 +1157,9 @@ const void *Cutscene::stBakeShape(uint16_t key, const uint8_t *shapeData, uint16
 		if (prim.alpha && prim.colour > 0xC7) {
 			return 0;               // a shadow: it darkens what is under it
 		}
+		if (g_deep && (prim.colour >> 4) != 0xD) {
+			return 0;               // a sprite is drawn in one bank
+		}
 		primBounds(prim.vertices, prim.dx, prim.dy, &x0, &x1, &y0, &y1);
 	}
 	if (x0 > x1) {
@@ -1204,7 +1218,7 @@ void Cutscene::stDrawPrims(const uint8_t *shapeData, uint16_t count, const uint8
 	w.cadd = cadd;
 	w.colour = _primitiveColor;
 	w.alpha = _hasAlphaColor;
-	while (segWalk(&w)) {
+	while (g_deepDraw ? deepSegWalk(&w) : segWalk(&w)) {
 		_hasAlphaColor = w.alpha != 0;
 		_primitiveColor = w.colour;
 		drawShape(w.verts, w.px, w.py);
@@ -2122,6 +2136,9 @@ void Cutscene::op_drawTextAtPos() {
 		_stub->copyRect(0, 0, _vid->_w, _vid->_h, _backPage, _vid->_w);
 #endif
 					_stub->updateScreen(0);
+#ifdef ST_PLANAR
+					stCheckShown(_backPage);
+#endif
 				} else {
 					_stub->sleep(15);
 				}

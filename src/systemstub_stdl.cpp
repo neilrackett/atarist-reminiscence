@@ -26,6 +26,7 @@ extern "C" {
 #include "video_st.h"
 #include "st_palette.h"
 #include "palette_tables.h"
+#include "deep_st.h"
 
 
 static const int kMaxSrcW = 320;
@@ -108,7 +109,26 @@ struct SystemStub_STDL : SystemStub_Atari, STPalette {
 
 static SystemStub_STDL *g_stub;
 
+// _MCH's machine, 2 a TT and 3 a Falcon; no jar, an ST. In supervisor
+// mode: low memory is all that asks for it.
+static long machineCookie() {
+	const uint32_t *jar = *(const uint32_t **)0x5A0;
+	if (jar) {
+		for (; jar[0] != 0; jar += 2) {
+			if (jar[0] == 0x5F4D4348) {
+				return (long)(jar[1] >> 16);
+			}
+		}
+	}
+	return 0;
+}
+
 SystemStub *SystemStub_STDL_create() {
+	const long machine = Supexec(machineCookie);
+	if ((machine == 2 || machine == 3) && !(g_options.ab & kAbNoDeep)) {
+		g_deep = g_deepDraw = true;
+		return SystemStub_Deep_create();
+	}
 	g_stub = new SystemStub_STDL();
 	g_stpal = g_stub;
 	return g_stub;
@@ -379,6 +399,9 @@ void SystemStub_STDL::setScreenSize(int w, int h) {
 // shift is at most five rows and is applied in every mode, so a
 // screen looks the same whichever the player chose.
 int ST_textRow(int y) {
+	if (g_deep) {
+		return y;
+	}
 	int best = y;
 	int bestDist = kFitRun;
 	for (int d = -(kFitRun / 2); d <= kFitRun / 2; ++d) {
@@ -616,6 +639,9 @@ void SystemStub_STDL::writeHwPalette() {
 // the colours the screen shows, folded: with the pixel hash, the check
 // that a frame looks exactly as it did (see Cutscene::stStatsEnd)
 uint32_t ST_hwPaletteHash() {
+	if (g_deep) {
+		return ST_deepPaletteHash();
+	}
 	uint32_t h = 0x811C9DC5;
 	for (int i = 0; i < 16; ++i) {
 		const STDL_Colour &c = g_stub->_hwShown[i];
@@ -628,6 +654,9 @@ uint32_t ST_hwPaletteHash() {
 // out changed none of them: this compares the screen itself with the
 // layer it was last pushed from, over the rows the mode displays.
 int ST_screenDiffRow(const uint8_t *layer, int y0) {
+	if (g_deep) {
+		return ST_deepDiffRow(layer, y0);
+	}
 	const SystemStub_STDL *s = g_stub;
 	const uint8_t *base = s->_screen->pixels + ((s->_xOffset >> 4) << 3);
 	for (int y = y0; y < kSTLayerH; ++y) {
@@ -636,6 +665,15 @@ int ST_screenDiffRow(const uint8_t *layer, int y0) {
 		}
 	}
 	return -1;
+}
+
+void ST_dumpPage(const uint8_t *page, FILE *fp) {
+	if (g_deep) {
+		ST_deepDumpFrame(fp);
+	} else {
+		fwrite(page, 1, kSTPlaneBytes, fp);
+		fwrite(ST_getRemap(), 1, 256, fp);
+	}
 }
 
 // Chunky to planar by table: g_c2p[c] holds the four plane bits of
@@ -745,7 +783,9 @@ void SystemStub_STDL::convertRegion(int x, int y, int w, int h, const uint8_t *b
 }
 
 void ST_reconvertScreen() {
-	g_stub->reconvertFromShadow();
+	if (!g_deep) {
+		g_stub->reconvertFromShadow();
+	}
 }
 
 void SystemStub_STDL::reconvertFromShadow() {
@@ -768,7 +808,7 @@ void SystemStub_STDL::copyRect(int x, int y, int w, int h, const uint8_t *buf, i
 // A cutscene push with a border open: a box over half the page races
 // the beam like a full copy. (A full one syncs in copyRectPlanar.)
 void ST_beamSync() {
-	if (g_stub->_ovscOpen && !g_stub->_dblBuf) {
+	if (!g_deep && g_stub->_ovscOpen && !g_stub->_dblBuf) {
 		STDL_WaitVBL();
 	}
 }

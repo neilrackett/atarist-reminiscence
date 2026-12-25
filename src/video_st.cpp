@@ -15,6 +15,10 @@ extern "C" {
 
 #include "video_st.h"
 #include "pagetrack.h"
+#include "segcache_st.h"
+#include "deep_st.h"
+
+bool g_deep, g_deepDraw;
 
 /*
  * The engine's layers are raw caller-owned blocks (pointer-swapped
@@ -1111,6 +1115,15 @@ void ST_drawSprite(uint8_t *layer, const uint8_t *src, int pitch, int x, int y, 
 		f |= STDL_I8_MARK;
 		ST_prioTouchedRect(x, y, w, h);
 	}
+	uint8_t low16[16];
+	if (g_deepDraw) {
+		deepChunky(layer, src, pitch, x, y, w, h, (flags & kSTSpriteXflip) != 0,
+			(flags & kSTSpriteRespectPrio) != 0, deepBank(map16[1]));
+		for (int c = 0; c < 16; ++c) {
+			low16[c] = map16[c] & 15;
+		}
+		map16 = low16;
+	}
 	STDL_BlitIndexed8(s, src, pitch, x, y, w, h, map16, f);
 }
 
@@ -1271,6 +1284,9 @@ void ST_drawGlyph(uint8_t *layer, const uint8_t *src, int pitch, const uint8_t *
 	// priority plane is not read (see prioMode), so it is left alone.
 	glyphTouch(layer, x, y);
 	glyphPlanar(groupPtr(layer, x, y), rows, x & 15, v & 15);
+	if (g_deepDraw) {
+		deepGlyph(layer, rows, x, y, deepBank(v));
+	}
 	if (setPrio && !ST_cutscenePalMode()) {
 		ST_prioTouchedRect(x, y, 8, 8);
 		const int shift = 24 - (x & 15);
@@ -2407,23 +2423,6 @@ struct PolyState : RasterState {
 	uint8_t *rec;                // record mode: where the next row's span goes
 };
 
-struct SegEntry;
-
-// segHit's context (offsets in the asm): the page and clip of the
-// shape being drawn, its colour tables, and the box its hits grow
-struct SegCtx {
-	unsigned long pv;            // a bake's priority word (sp_go's mode 1)
-	uint8_t *layer;
-	const uint8_t *remap;
-	const unsigned long *fill01, *fill23;
-	SegEntry **hash;
-	unsigned long lim;
-	int16_t crx, cry, xmaxv, ylast;
-	int16_t bxlo, bxhi, by0, by1;
-	uint32_t hits;
-	uint8_t bake, pad[3];        // fill in mode 1, marking coverage
-};
-extern "C" SegCtx g_segCtx;
 SegCtx g_segCtx;
 // the asm addresses these fields by number: the sizes pin the layout
 typedef char SegCtxLayout[(sizeof(SegCtx) == 52 && __builtin_offsetof(SegCtx, bake) == 48) ? 1 : -1];
@@ -2502,6 +2501,9 @@ void ST_fillRect(uint8_t *layer, int x, int y, int w, int h, uint8_t colour8) {
 	for (int j = 0; j < h; ++j) {
 		fillRow(layer, x, w, y + j, v, setPrio);
 	}
+	if (g_deepDraw) {
+		deepFillRect(layer, x, y, w, h, deepBank(v));
+	}
 }
 
 void ST_hspan(uint8_t *layer, int x1, int x2, int y, uint8_t colour8) {
@@ -2515,7 +2517,11 @@ void ST_hspan(uint8_t *layer, int x1, int x2, int y, uint8_t colour8) {
 	}
 	ST_prioTouchedRect(x1, y, x2 - x1 + 1, 1);
 	pageTouch(layer, x1, x2 + 1, y, y + 1);
-	fillRow(layer, x1, x2 - x1 + 1, y, ST_getRemap()[colour8], (colour8 & 0x80) != 0);
+	const uint8_t v = ST_getRemap()[colour8];
+	fillRow(layer, x1, x2 - x1 + 1, y, v, (colour8 & 0x80) != 0);
+	if (g_deepDraw) {
+		deepFillRect(layer, x1, y, x2 - x1 + 1, 1, deepBank(v));
+	}
 }
 
 // The whole polygon in one call: walks drawPolygon's run list
@@ -2529,6 +2535,9 @@ void ST_fillArea(uint8_t *layer, const int16_t *pts, int crx, int cry,
 	int x1 = *pts++;
 	if (x1 < 0) {
 		return;
+	}
+	if (g_deepDraw) {
+		deepFillArea(layer, pts - 2, crx, cry, crw, deepBank(v));
 	}
 	const int yFirst = y;
 	int xMin = kSTLayerW, xMax = -1;
@@ -2613,6 +2622,9 @@ static inline void plotV(uint8_t *layer, int x, int y, uint8_t v, unsigned long 
 	}
 }
 
+static bool deepPolygon(uint8_t *layer, const Point *pts, int n, uint8_t colour8, int crx, int cry, int xmaxv, int crh,
+	int imin, int imax, int xlo, int xhi, int ytop, int ybot);
+
 bool ST_drawPolygonFast(uint8_t *layer, const void *ptsv, int n,
 		uint8_t colour8, int crx, int cry, int crw, int crh) {
 	const Point *pts = (const Point *)ptsv;
@@ -2639,6 +2651,9 @@ bool ST_drawPolygonFast(uint8_t *layer, const void *ptsv, int n,
 	// the vertex box, clipped, bounds every pixel written below
 	pageTouch(layer, crx + (xlo < 1 ? 0 : xlo - 1), crx + (xhi >= xmaxv ? xmaxv : xhi + 1) + 1,
 		cry + (ytop < 0 ? 0 : ytop), cry + (ybot > crh - 1 ? crh - 1 : ybot) + 1);
+	if (g_deepDraw) {
+		return deepPolygon(layer, pts, n, colour8, crx, cry, xmaxv, crh, imin, imax, xlo, xhi, ytop, ybot);
+	}
 	if (ytop == ybot) {
 		// flat: one row across the x extent
 		const int sy = cry + ytop;
@@ -2760,17 +2775,9 @@ bool ST_drawPolygonFast(uint8_t *layer, const void *ptsv, int n,
  * cache of everything would, as many with spans (four bytes a row)
  * as with segments.
  */
-struct SegEntry {
-	const void *key;
-	SegEntry *next;
-	int16_t ytop, rows;          // relative to the shape's origin
-	int16_t xlo, xhi;            // vertex x extent, likewise
-	// rows spans follow: each row's xl <= xr (words, from the origin)
-};
 enum {
 	kSegArena = 32 * 1024,
 	kSegArenaBig = 128 * 1024,     // a 4MB machine's (see ST_segCacheBegin)
-	kSegBuckets = 256,
 };
 static uint8_t *g_segArena;
 static uint32_t g_segUsed;
@@ -2988,6 +2995,7 @@ uint8_t *ST_shpBakeBegin() {
 	g_shpSavedTrk = g_trk;
 	g_trk = false;
 	g_shpBaking = true;
+	g_deepDraw = false;
 	return g_shpScratch;
 }
 
@@ -3166,6 +3174,7 @@ static uint16_t *shpEmit(uint16_t *cov, uint16_t *planes, long rows, long groups
 const void *ST_shpBakeEnd(uint16_t key, int sox, int soy, int x0, int y0, int x1, int y1) {
 	g_trk = g_shpSavedTrk;
 	g_shpBaking = false;
+	g_deepDraw = g_deep;
 	const int r0 = soy + y0, r1 = soy + y1;
 	const int g0 = (sox + x0) >> 4, g1 = (sox + x1) >> 4;
 	uint8_t *planes = g_shpScratch;
@@ -3251,7 +3260,11 @@ bool ST_shpDraw(uint8_t *layer, const void *sprite, int x, int y,
 	if (e->rows > 0) {
 		const int ax = x + crx + e->bx;          // a group boundary: bx keeps the phase
 		const int ay = cry + y + e->by;
-		shpBlit(e + 1, layer + ay * kSTRowBytes + (ax >> 4) * 8, e->rows);
+		if (g_deepDraw) {
+			deepShape(layer, (const uint16_t *)(e + 1), ax >> 4, ay, e->rows, deepBank(ST_getRemap()[0xD0]));
+		} else {
+			shpBlit(e + 1, layer + ay * kSTRowBytes + (ax >> 4) * 8, e->rows);
+		}
 		pageTouch(layer, ax, ax + e->groups * 16, ay, ay + e->rows);
 	}
 	++g_shpDrawn;
@@ -3310,39 +3323,21 @@ static void segCommit(SegEntry *e, const void *key, int16_t ytop, int rows, int1
 // as every later sighting will be (segHit), within the shape's box:
 // a miss, so not counted as a hit
 static void segDrawNew(const void *key, int x, int y, uint8_t colour8) {
-	segHit(key, x, y, colour8);
+	if (g_deepDraw) {
+		deepSegHit(key, x, y, colour8);
+	} else {
+		segHit(key, x, y, colour8);
+	}
 	--g_segCtx.hits;
 }
 
-// Record a polygon given relative to its shape's origin; the three
-// kinds ST_drawPolygonFast draws, the same way. Null when it is not
-// one of them, or cannot fit.
-static const void *segRecord(const void *key, const void *ptsv, int n) {
-	const Point *pts = (const Point *)ptsv;
-	if (n < 2 || n > (int)(sizeof(g_segPts) / sizeof(g_segPts[0]))) {
-		return 0;
-	}
+// A polygon's rows as spans from its points' origin (see segRecord):
+// flat, a line, or the walker's own pass
+static void segSpans(int16_t *span, const Point *pts, int n, int imin, int imax, int xlo, int xhi, int ytop, int ybot) {
 	initRecip16();
-	int imin = 0, imax = 0;
-	int16_t xlo = pts[0].x, xhi = xlo;
-	int16_t ytop = pts[0].y, ybot = ytop;
-	for (int i = 1; i < n; ++i) {
-		const int16_t x = pts[i].x, y = pts[i].y;
-		if (y < ytop) { ytop = y; imin = i; }
-		if (y > ybot) { ybot = y; imax = i; }
-		if (x < xlo) xlo = x;
-		if (x > xhi) xhi = x;
-	}
-	// a span per row
-	const int rows = ybot - ytop + 1;
-	SegEntry *e = segAlloc(rows);
-	if (!e) {
-		return 0;
-	}
-	int16_t *span = (int16_t *)(e + 1);
 	if (ytop == ybot) {
-		span[0] = xlo;
-		span[1] = xhi;
+		span[0] = (int16_t)xlo;
+		span[1] = (int16_t)xhi;
 	} else if (n == 2) {
 		// as the line path: a trapezoid row per row down to the one
 		// above the far end, then the far end's pixel
@@ -3383,6 +3378,64 @@ static const void *segRecord(const void *key, const void *ptsv, int n) {
 		st.rec = (uint8_t *)span;
 		polyWalk(&st);
 	}
+}
+
+// ST_drawPolygonFast on a TT or a Falcon: the polygon's spans, then the
+// one core that fills planes and bank together (deepSpans)
+static bool deepPolygon(uint8_t *layer, const Point *pts, int n, uint8_t colour8, int crx, int cry, int xmaxv, int crh,
+		int imin, int imax, int xlo, int xhi, int ytop, int ybot) {
+	enum { kRows = 1024 };
+	static int16_t *spans;
+	if (n > (int)(sizeof(g_segPts) / sizeof(g_segPts[0])) || ybot - ytop >= kRows) {
+		return false;
+	}
+	if (!spans) {
+		spans = (int16_t *)malloc(kRows * 4);
+		if (!spans) {
+			return false;
+		}
+	}
+	int last = crh - 1;
+	if (last > kSTLayerH - 1 - cry) {
+		last = kSTLayerH - 1 - cry;
+	}
+	if (last > ybot) {
+		last = ybot;
+	}
+	const int first = ytop < 0 ? 0 : ytop;
+	if (first > last || xhi < 0 || xlo > xmaxv) {
+		return true;
+	}
+	segSpans(spans, pts, n, imin, imax, xlo, xhi, ytop, ybot);
+	deepSpans(layer, spans + (first - ytop) * 2, last - first + 1, crx, cry + first, crx, crx + xmaxv, ST_getRemap()[colour8]);
+	return true;
+}
+
+// Record a polygon given relative to its shape's origin; the three
+// kinds ST_drawPolygonFast draws, the same way. Null when it is not
+// one of them, or cannot fit.
+static const void *segRecord(const void *key, const void *ptsv, int n) {
+	const Point *pts = (const Point *)ptsv;
+	if (n < 2 || n > (int)(sizeof(g_segPts) / sizeof(g_segPts[0]))) {
+		return 0;
+	}
+	int imin = 0, imax = 0;
+	int16_t xlo = pts[0].x, xhi = xlo;
+	int16_t ytop = pts[0].y, ybot = ytop;
+	for (int i = 1; i < n; ++i) {
+		const int16_t x = pts[i].x, y = pts[i].y;
+		if (y < ytop) { ytop = y; imin = i; }
+		if (y > ybot) { ybot = y; imax = i; }
+		if (x < xlo) xlo = x;
+		if (x > xhi) xhi = x;
+	}
+	// a span per row
+	const int rows = ybot - ytop + 1;
+	SegEntry *e = segAlloc(rows);
+	if (!e) {
+		return 0;
+	}
+	segSpans((int16_t *)(e + 1), pts, n, imin, imax, xlo, xhi, ytop, ybot);
 	segCommit(e, key, ytop, rows, xlo, xhi);
 	return e;
 }
@@ -3437,6 +3490,9 @@ void ST_hspanV(uint8_t *layer, int x1, int x2, int y, uint8_t v, bool setPrio) {
 	}
 	pageTouch(layer, x1, x2 + 1, y, y + 1);
 	fillRow(layer, x1, x2 - x1 + 1, y, v, setPrio);
+	if (g_deepDraw) {
+		deepFillRect(layer, x1, y, x2 - x1 + 1, 1, deepBank(v));
+	}
 }
 
 // The chunky code's cutscene "shadow" effect ORs the colour's slot
@@ -3487,6 +3543,10 @@ static inline void orGroup(uint16_t *g, uint16_t m, const uint8_t *prog) {
 
 void ST_hspanOrArea(uint8_t *layer, const int16_t *pts, int crx, int cry, int crw, uint8_t colour8) {
 	ST_prioTouched();
+	if (g_deepDraw) {
+		// the colours are the Amiga's, so the shadow is its own: OR
+		deepOrArea(layer, pts, crx, cry, crw, colour8);
+	}
 	int y = cry + *pts++;
 	int x1 = *pts++;
 	if (x1 < 0) {
@@ -3499,8 +3559,11 @@ void ST_hspanOrArea(uint8_t *layer, const int16_t *pts, int crx, int cry, int cr
 	static uint8_t lastMap[16], prog[16];
 	static bool progValid;
 	uint8_t orMap[16];
-	ST_getOrMap(colour8, orMap);
-	if (!progValid || memcmp(orMap, lastMap, sizeof(orMap)) != 0) {
+	if (!g_deepDraw) {
+		ST_getOrMap(colour8, orMap);
+	}
+	if (g_deepDraw) {
+	} else if (!progValid || memcmp(orMap, lastMap, sizeof(orMap)) != 0) {
 		for (int j = 0; j < 4; ++j) {
 			for (int k = 0; k < 4; ++k) {
 				uint8_t t = 0;
@@ -3528,7 +3591,7 @@ void ST_hspanOrArea(uint8_t *layer, const int16_t *pts, int crx, int cry, int cr
 				if (xa < xMin) xMin = xa;
 				if (xb > xMax) xMax = xb;
 				uint16_t *g = groupPtr(layer, xa, y);
-				for (int gi = xa >> 4; gi <= (xb >> 4); ++gi, g += 4) {
+				for (int gi = xa >> 4; !g_deepDraw && gi <= (xb >> 4); ++gi, g += 4) {
 					orGroup(g, groupMask(gi, xa, xb), prog);
 				}
 			}
@@ -3560,6 +3623,9 @@ void ST_drawPoint(uint8_t *layer, int x, int y, uint8_t colour8) {
 		*prio |= bit;
 	} else {
 		*prio &= keep;
+	}
+	if (g_deepDraw) {
+		deepFillRect(layer, x, y, 1, 1, deepBank(v));
 	}
 }
 
@@ -3680,6 +3746,11 @@ void ST_layerSaveRect(const uint8_t *layer, int x, int y, int h, uint32_t *out) 
 		copyRowN<4>(out, (const uint32_t *)groupPtr(l, x, j));
 		out[4] = *(const uint32_t *)prioPtr(l, x, j);
 	}
+	if (g_deep) {
+		for (int j = y; j < y + h; ++j, out += 2) {
+			copyRowN<2>(out, deepPtr(l, x, j));
+		}
+	}
 }
 
 void ST_layerLoadRect(uint8_t *layer, int x, int y, int h, const uint32_t *in) {
@@ -3687,6 +3758,11 @@ void ST_layerLoadRect(uint8_t *layer, int x, int y, int h, const uint32_t *in) {
 	for (int j = y; j < y + h; ++j, in += 5) {
 		copyRowN<4>((uint32_t *)groupPtr(layer, x, j), in);
 		*(uint32_t *)prioPtr(layer, x, j) = in[4];
+	}
+	if (g_deep) {
+		for (int j = y; j < y + h; ++j, in += 2) {
+			copyRowN<2>(deepPtr(layer, x, j), in);
+		}
 	}
 }
 
@@ -3697,11 +3773,17 @@ void ST_layerCopyRect(uint8_t *dst, const uint8_t *src, int x, int y, int h) {
 	for (int j = y; j < y + h; ++j) {
 		*(uint32_t *)prioPtr(dst, x, j) = *(const uint32_t *)prioPtr(s, x, j);
 	}
+	if (g_deep) {
+		deepCopyRows(dst, src, x >> 4, y, 2, h);
+	}
 }
 
 void ST_copyLayer(uint8_t *dst, const uint8_t *src) {
 	ST_prioTouched();
 	copyBlock<kSTPlaneBytes + kSTPrioRowBytes * kSTLayerH>(dst, src);
+	if (g_deep) {
+		deepCopyRows(dst, src, 0, 0, 16, kSTLayerH);
+	}
 }
 
 void ST_copyGroupRows(uint8_t *d, int dStride, const uint8_t *s, int sStride, int groups, int h) {
@@ -3744,7 +3826,13 @@ static void copyBox(uint8_t *dst, const uint8_t *src, const TrkBox *b) {
 	if (n == kSTLayerW / 16) {
 		const int off = y0 * kSTRowBytes;
 		copyBytes(dst + off, src + off, (y1 - y0) * kSTRowBytes);
+		if (g_deep) {
+			deepCopyRows(dst, src, 0, y0, n, y1 - y0);
+		}
 		return;
+	}
+	if (g_deep) {
+		deepCopyRows(dst, src, b->g0, y0, n, y1 - y0);
 	}
 	const int off = y0 * kSTRowBytes + b->g0 * 8;
 	ST_copyGroupRows(dst + off, kSTRowBytes, src + off, kSTRowBytes, n, y1 - y0);
@@ -3761,6 +3849,9 @@ void ST_copyPage(uint8_t *dst, const uint8_t *src) {
 		return;
 	}
 	copyBlock<kSTPlaneBytes>(dst, src);
+	if (g_deep) {
+		deepCopyRows(dst, src, 0, 0, 16, kSTLayerH);
+	}
 }
 
 void ST_clearLayer(uint8_t *layer, uint8_t colour8) {
@@ -3775,6 +3866,9 @@ void ST_clearLayer(uint8_t *layer, uint8_t colour8) {
 	const uint32_t b = ((uint32_t)row[2] << 16) | row[3];
 	ST_pageClear(layer, v);
 	fillBytes(layer + g_bandY0 * kSTRowBytes, (g_bandY1 - g_bandY0) * kSTRowBytes, a, b);
+	if (g_deep) {
+		deepClear(layer, g_bandY0, g_bandY1, deepBank(v));
+	}
 	if (!ST_cutscenePalMode()) {         // cutscene pages: no live plane
 		memset(layer + kSTPlaneBytes, (colour8 & 0x80) ? 0xFF : 0, kSTPrioRowBytes * kSTLayerH);
 	}

@@ -16,6 +16,7 @@
 #include <mint/osbind.h>
 #endif
 #include "video_st.h"
+#include "deep_st.h"
 #ifdef ATARIST_030
 #include "displaylist_030.h"
 #include "pagetrack.h"
@@ -29,7 +30,7 @@ Video::Video(Resource *res, SystemStub *stub, WidescreenMode widescreenMode)
 	_h = GAMESCREEN_H * _layerScale;
 #endif
 #ifdef ST_PLANAR
-	_layerSize = kSTLayerSize;
+	_layerSize = ST_layerBytes();
 #else
 	_layerSize = _w * _h;
 #endif
@@ -217,6 +218,9 @@ void Video::ST_restoreBlocks(const uint16_t *blk, const uint16_t *prio) {
 			while (nextRun(mm, &i, &groups)) {
 				const int off = yy * kSTRowBytes + i * 8;
 				restorePlanes(_frontLayer + off, _backLayer + off, groups, lines);
+				if (g_deep) {
+					deepCopyRows(_frontLayer, _backLayer, i, yy, groups, lines);
+				}
 			}
 		}
 		// the priority plane a block row at a time: its dirty columns
@@ -1820,6 +1824,10 @@ static inline __attribute__((always_inline)) const uint8_t *ST_tileCells(int n, 
 // (bit 11), y flip (12), the palette bits (13-15). Tile n is the 32
 // bytes at n * 32 in the room's tile buffer (ST_tilesForRoom's).
 static void ST_decodeLevTiles(uint8_t *dst, const uint8_t *src, int offset10, int offset12, bool sgdBuf) {
+	const uint8_t *remap = ST_getRemap();
+	// a TT's or a Falcon's bank planes start clear, the background's
+	// palette, and few tiles are any other's: until one is, nothing to do
+	bool banked = false;
 	if (offset10 != 0) {
 		const uint8_t *a0 = src + offset10;
 		uint8_t *planes = dst;
@@ -1835,6 +1843,10 @@ static void ST_decodeLevTiles(uint8_t *dst, const uint8_t *src, int offset10, in
 					}
 					const uint8_t *cells = ST_tileCells(d0, (uint8_t)(mask | ((d3 >> 11) & 3)));
 					placeTile8OpaqueAsm(planes + ((c >> 1) << 3) + (c & 1), prio + c, cells, (mask & 0x80) ? 0xFF : 0);
+					if (g_deep && (banked || deepBank(remap[mask]))) {
+						banked = true;
+						deepTile(dst, c, y, cells, deepBank(remap[mask]));
+					}
 				}
 			}
 		}
@@ -1862,6 +1874,10 @@ static void ST_decodeLevTiles(uint8_t *dst, const uint8_t *src, int offset10, in
 					}
 					const uint8_t *cells = ST_tileCells(d0, (uint8_t)(mask | ((d3 >> 11) & 3) | 4));
 					placeTile8Asm(planes + ((c >> 1) << 3) + (c & 1), prio + c, cells, (mask & 0x80) ? 0xFF : 0);
+					if (g_deep && (banked || deepBank(remap[mask]))) {
+						banked = true;
+						deepTile(dst, c, y, cells, deepBank(remap[mask]));
+					}
 				}
 			}
 		}

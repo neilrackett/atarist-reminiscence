@@ -173,7 +173,7 @@ struct Game {
 	// rows of 5 longs, see ST_layerSaveRect
 	int16_t _stIconShown, _stIconY;
 	uint16_t _stIconGen;
-	uint32_t _stIconPatch[16 * 5];
+	uint32_t _stIconPatch[16 * 7];   // planes, priority and (deep) banks
 	void ST_placeIcon();
 #endif
 	void decodeIconAmiga(uint8_t iconNum, uint8_t *buf);

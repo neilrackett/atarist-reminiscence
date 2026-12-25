@@ -14,6 +14,7 @@
 #include "game.h"
 #include "systemstub.h"
 #include "util.h"
+#include "deep_st.h"
 #include "version.h"
 
 // mintlib: stack reserved by crt0 before the heap takes the rest of
@@ -231,7 +232,7 @@ static void initOptions() {
 		// replay=N plays it back untimed and logs what it cost.
 		{ "record", &g_options.record, 0, 99 },
 		{ "replay", &g_options.replay, 0, 99 },
-		{ "ab", &g_options.ab, 0, 0x1FFFFFF },
+		{ "ab", &g_options.ab, 0, 0x3FFFFFF },
 		{ "replay_dump", &g_options.replay_dump, 0, 32767 },
 		// cutscene=N plays scene N (hex as 0x34) and quits: the
 		// cutscene benchmark
@@ -430,6 +431,11 @@ int main(int argc, char *argv[]) {
 	SystemStub *stub = STUB_CREATE();
 	Game *g = new Game(stub, &fs, ".", 0, (ResourceType)version, language, kWidescreenNone, false, 0, 0,
 	                   (uint32_t)g_options.cheats);
+#ifdef ST_PLANAR
+	if (g_deep) {
+		g_options.sound_quality = kSoundHigh;   // as on the 030 build
+	}
+#endif
 	stub->init(g_caption, g->_vid._w, g->_vid._h, true, kWidescreenNone, false, &scalerParameters, 0);
 	g->run();
 	delete g;

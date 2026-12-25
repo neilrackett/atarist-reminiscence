@@ -16,6 +16,7 @@ extern "C" {
 #include "util.h"
 #include "video_st.h"
 #include "palette_tables.h"
+#include "deep_st.h"
 
 STPalette *g_stpal;
 
@@ -70,6 +71,10 @@ static uint16_t g_remapGen = 1;
 
 uint16_t ST_remapGen() {
 	return g_remapGen;
+}
+
+void ST_remapMoved() {
+	++g_remapGen;
 }
 
 // The game's mapping is put aside while a cutscene has the slots and
@@ -606,6 +611,9 @@ void ST_cutscenePalCollect(const uint16_t *packed) {
 	if (noColours()) {
 		return;
 	}
+	if (g_deep) {
+		return;                        // no colours to share out
+	}
 	const int part = g_collectPart;
 	// Only pairs with an entry that differs from the part's previous
 	// palette can raise a distance; a cutscene palette step usually
@@ -688,6 +696,11 @@ void ST_cutscenePalLock(int part) {
 	}
 	if (part >= kCutParts) {
 		part = kCutParts - 1;
+	}
+	if (g_deep) {
+		// each entry of a part has a register of its own
+		g_stpal->_palDirty = true;
+		return;
 	}
 	if (part < 0 || !g_partUsed[part]) {
 		// A part the prescan never reached plays under the previous
@@ -824,6 +837,9 @@ void ST_cutscenePalUnlock() {
 	if (noColours()) {
 		return;
 	}
+	if (g_deep) {
+		return;
+	}
 	g_stpal->_palLocked = false;
 	g_stpal->_cutPending = false;
 	g_stpal->_remapStale = true;
@@ -906,6 +922,10 @@ int STPalette::customSlotFor(int i) {
 // pair until 16 remain.
 void STPalette::buildRemap() {
 	_palDirty = false;
+	if (g_deep) {
+		ST_deepRemap(this);
+		return;
+	}
 
 	// Locked cutscene mapping: the logical->slot assignment is fixed
 	// for the scene, so a palette change is just a refresh of the 16
@@ -1141,6 +1161,9 @@ void STPalette::applyRemap(const uint8_t *newRemap) {
 }
 
 void ST_setCustomPalette(const Color *cols, const uint8_t *map32) {
+	if (g_deep) {
+		return;                         // sixteen colours of a player's: an ST's
+	}
 	STPalette *s = g_stpal;
 	s->_customPal = (cols != 0);
 	if (cols) {
@@ -1162,6 +1185,9 @@ void ST_setCustomPalette(const Color *cols, const uint8_t *map32) {
 void ST_setAmigaColourMap(const uint8_t *map256) {
 	if (noColours()) {
 		return;
+	}
+	if (g_deep) {
+		ST_deepSlots(map256);
 	}
 	STPalette *s = g_stpal;
 	if (memcmp(s->_amigaIdx, map256, sizeof(s->_amigaIdx)) != 0) {
@@ -1201,6 +1227,9 @@ void ST_setColourWeights(const uint16_t *w) {
 	// or the same colours under one, would otherwise pause ~620ms on
 	// its way in rather than take the patch path.
 	STPalette *s = g_stpal;
+	if (g_deep) {
+		return;
+	}
 	if ((w != 0) != s->_haveColW) {
 		s->_remapStale = true;
 		s->_palDirty = true;

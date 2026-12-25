@@ -42,7 +42,13 @@ SRCS = entry_atari.cpp collision.cpp cutscene.cpp file.cpp \
 	protection.cpp resource.cpp sfx_player.cpp \
 	staticres.cpp splash_data.cpp unpack.cpp util.cpp video.cpp \
 	main_atari.cpp systemstub_atari.cpp systemstub_stdl.cpp st_palette.cpp video_st.cpp pagetrack.cpp st_stubs.cpp \
-	palette_st.cpp mod_player.cpp ym_sfx_st.cpp spritecache_st.cpp displaylist_st.cpp
+	palette_st.cpp mod_player.cpp ym_sfx_st.cpp spritecache_st.cpp displaylist_st.cpp \
+	$(SRCS_DEEP)
+
+# What only a TT or a Falcon runs, built for the 68020 and up. Last in
+# the link: an inline function both kinds of object have is the first
+# one's, and an ST must get its own.
+SRCS_DEEP = systemstub_deep.cpp deep_st.cpp
 
 OBJS = $(SRCS:%.cpp=build/%.o)
 DEPS = $(OBJS:.o=.d)
@@ -108,7 +114,7 @@ $(TARGET): $(OBJS) $(STDL_LIB) | dist
 # libraries: the toolchain's 68020-60 ones assume an FPU, which a stock
 # Falcon and some TTs lack, and their mintlib will not start without
 # one.
-SRCS_030 = $(filter-out systemstub_stdl.cpp st_palette.cpp video_st.cpp spritecache_st.cpp displaylist_st.cpp palette_st.cpp,$(SRCS)) \
+SRCS_030 = $(filter-out systemstub_stdl.cpp st_palette.cpp video_st.cpp spritecache_st.cpp displaylist_st.cpp palette_st.cpp $(SRCS_DEEP),$(SRCS)) \
 	systemstub_030.cpp displaylist_030.cpp
 OBJS_030 = $(SRCS_030:%.cpp=build030/%.o)
 TARGET_030 = dist/FBACK030.TOS
@@ -186,6 +192,8 @@ build/version.h: FORCE | build
 	@printf '#define PORT_VERSION "%s"\n#define PORT_RELEASE "%s"\n' '$(PORT_VERSION)' '$(PORT_RELEASE)' > $@.tmp; \
 	cmp -s $@.tmp $@ || mv $@.tmp $@; rm -f $@.tmp
 build/main_atari.o: build/version.h
+
+$(SRCS_DEEP:%.cpp=build/%.o): CXXFLAGS += -m68020-60 -msoft-float
 .PHONY: FORCE
 FORCE:
 

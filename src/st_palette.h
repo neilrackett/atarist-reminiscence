@@ -60,6 +60,8 @@ struct STPalette {
 // the one the game's ST_ palette calls (video_st.h) act on; none in the
 // experimental build on a TT or a Falcon, which shows the 256 colours
 extern STPalette *g_stpal;
+// _remap has been changed outside st_palette.cpp
+void ST_remapMoved();
 
 // custom palettes and Ctrl+P's dump (palette_st.cpp), and the replay's
 // frame dump

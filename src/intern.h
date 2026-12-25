@@ -239,7 +239,8 @@ enum {
 	kAbCutNoBand = 1 << 22,        // cutscene pages untracked: every copy, clear and push the whole page
 	// the 030 build's
 	kAb030NoKeptFrames = 1 << 23,  // every character's frame and object piece decoded at every draw
-	kAb030NoCompare = 1 << 24      // STDL converts every group pushed, changed or not
+	kAb030NoCompare = 1 << 24,     // STDL converts every group pushed, changed or not
+	kAbNoDeep = 1 << 25            // the ST build in 16 colours on a TT or a Falcon too
 };
 
 // ST port: the four screen modes, in the order the menu cycles them

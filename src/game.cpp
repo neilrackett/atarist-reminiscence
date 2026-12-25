@@ -14,6 +14,7 @@
 #include "systemstub.h"
 #include "util.h"
 #include "video_st.h"
+#include "deep_st.h"
 #include <stddef.h>
 #ifdef ATARIST
 extern "C" {
@@ -170,6 +171,22 @@ static void ST_replayHashFrame(const uint8_t *layer) {
 			}
 #endif
 			fclose(fp);
+		}
+	}
+}
+
+// replay_dump=32767: every frame a TT or a Falcon put up, its page's 240
+// rows of 8 planes and the 256 registers' colours, into FRAMES.BIN - to
+// set two builds' pictures side by side where their planes differ. An ST
+// writes the layer and the map its colours came by.
+void ST_dumpFrame(const uint8_t *page) {
+	static FILE *fp;
+	if (g_options.replay_dump == 32767) {
+		if (!fp) {
+			fp = fopen("FRAMES.BIN", "wb");
+		}
+		if (fp) {
+			ST_dumpPage(page, fp);
 		}
 	}
 }
@@ -340,8 +357,8 @@ extern const uint16_t g_splash_pal_count;
 extern const uint8_t g_splash_rle[];
 extern const uint32_t g_splash_rle_len;
 
-static void ST_splash(Game *g) {
 #ifdef ST_PLANAR
+static void stSplashPlanar() {
 	STDL_Surface *screen = STDL_GetVideoSurface();
 	if (screen == 0) {
 		return;
@@ -391,7 +408,11 @@ static void ST_splash(Game *g) {
 		cols[i].b = (uint8_t)(g_splash_pal[i][2] * 255 / 7);
 	}
 	STDL_SetColours(screen, cols, 0, 16);
-#else
+}
+#endif
+
+// ...or as a chunky picture through the stub
+static void stSplashChunky(Game *g) {
 	enum { kW = 320, kH = 224 };
 	uint8_t *buf = (uint8_t *)calloc(1, kW * kH);
 	if (!buf) {
@@ -437,7 +458,16 @@ static void ST_splash(Game *g) {
 	g->_stub->copyRect(0, 0, kW, kH, buf, kW);
 	g->_stub->updateScreen(0);
 	free(buf);
+}
+
+static void ST_splash(Game *g) {
+#ifdef ST_PLANAR
+	const bool planar = !g_deep;
+	if (planar) {
+		stSplashPlanar();
+	} else
 #endif
+	stSplashChunky(g);
 
 	// The global sprites load behind the splash rather than after the
 	// intro, where they were a black screen before the title: Conrad's
@@ -449,9 +479,10 @@ static void ST_splash(Game *g) {
 	if (left > 0) {
 		g->_stub->sleep(left);
 	}
-#ifndef ST_PLANAR
-	g->_stub->setScreenSize(g->_vid._w, g->_vid._h);
+#ifdef ST_PLANAR
+	if (!planar)
 #endif
+	g->_stub->setScreenSize(g->_vid._w, g->_vid._h);
 	memset(g->_vid._frontLayer, 0, g->_vid._layerSize);
 	g->_vid.fullRefresh();
 	g->_vid.updateScreen();
@@ -797,6 +828,9 @@ void Game::displayTitleScreenAmiga() {
 #endif
 #ifdef ST_PLANAR
 	ST_paletteForRoom(0, 0, -1);        // the title chooses its own colours
+	if (g_deep) {
+		ST_deepSlots(0);
+	}
 #endif
 #ifdef ST_COLOURS
 	ST_setColourWeights(0);
@@ -881,6 +915,9 @@ void Game::displayTitleScreenAmiga() {
 	optItems[optCount++] = kSkillOpt;
 #ifndef ATARIST_030
 	// the 030 build has one way to show the picture
+#ifdef ST_PLANAR
+	if (!g_deep)
+#endif
 	optItems[optCount++] = kScreenOpt;
 #endif
 #ifdef ATARIST
@@ -888,7 +925,7 @@ void Game::displayTitleScreenAmiga() {
 	optItems[optCount++] = kVolumeOpt;
 #ifndef ATARIST_030
 	// the 030 build always mixes at the higher rate
-	if (STDL_VoicesOpen()) {
+	if (STDL_VoicesOpen() && !g_deep) {
 		// the rate of the STE's sampled sound; nothing to choose on a
 		// plain ST, or with ste_sound=false
 		optItems[optCount++] = kQualityOpt;
@@ -897,7 +934,9 @@ void Game::displayTitleScreenAmiga() {
 #ifdef ST_PLANAR
 	// the ST's own screen register: a TT's and a Falcon's modes keep
 	// their rate
-	optItems[optCount++] = kHzOpt;
+	if (!g_deep) {
+		optItems[optCount++] = kHzOpt;
+	}
 #endif
 #endif
 	optItems[optCount++] = kBackOpt;
@@ -1416,6 +1455,11 @@ void Game::mainLoop() {
 		ST_replayCheckScreen(_vid._frontLayer);
 	}
 #endif
+#ifdef ATARIST
+	if (_stReplaying) {
+		ST_dumpFrame(_vid._frontLayer);
+	}
+#endif
 	updateTiming();
 	drawStoryTexts();
 	if (_stub->_pi.backspace) {
@@ -1854,6 +1898,13 @@ void Game::ST_replayDone() {
 		(int)(convMs / f), (int)((convMs * 100 / f) % 100),
 		(int)(flipMs / f), (int)((flipMs * 100 / f) % 100));
 #endif
+#ifdef ST_PLANAR
+	if (g_deep) {
+		uint32_t flip;
+		ST_deepScreenTimes(&flip);
+		info("REPLAY push: Flip %d.%02d ms/frame", (int)(flip / f), (int)((flip * 100 / f) % 100));
+	}
+#endif
 	const uint32_t sf = steadyFrames ? steadyFrames : 1;
 	info("REPLAY done: %u steps %u frames %u ms, %d.%02d ms/frame, steady %d.%02d, worst %ums, hash %08lx %s",
 		(unsigned)_stRecHdr.steps, (unsigned)g_repFrames, (unsigned)g_repMs,
@@ -2086,7 +2137,7 @@ void Game::ST_placeIcon() {
 	// in the middle, where a missing line hides in the shading. Fill in
 	// play starts at row 18, so there it sits just under that edge; the
 	// overscan modes show every row and keep the engine's 8.
-	const int iconY = (g_options.screen == kScreenFill) ? 19 : (g_options.screen == kScreenFit) ? 10 : 8;
+	const int iconY = g_deep ? 8 : (g_options.screen == kScreenFill) ? 19 : (g_options.screen == kScreenFit) ? 10 : 8;
 	const uint16_t src = _pgeLive[0].current_inventory_PGE;
 	const int want = (src != 0xFF) ? _res._pgeInit[src].icon_num : -1;
 	if (_vid._stBackGen != _stIconGen) {
@@ -3124,6 +3175,11 @@ int Game::loadMonsterSprites(LivePGE *pge) {
 				for (int i = 0; i < 8; ++i) {
 					_vid.setPaletteColorBE(dst_offset + i, src_offset + i);
 				}
+#ifdef ST_PLANAR
+				if (g_deep) {
+					ST_deepMonster(_curMonsterNum & 1);
+				}
+#endif
 			}
 			break;
 		case kResourceTypeDOS:

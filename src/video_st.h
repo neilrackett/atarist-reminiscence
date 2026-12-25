@@ -22,6 +22,7 @@
 #ifdef ATARIST
 
 #include "intern.h"
+#include <stdio.h>
 #include <string.h>
 
 enum {
@@ -177,6 +178,9 @@ void ST_screenTimes(uint32_t *convMs, uint32_t *flipMs);
 // layer, or -1 (replay_hash: did the pushes leave the screen right?)
 int ST_screenDiffRow(const uint8_t *layer, int y0);
 #endif
+// what a TT or a Falcon shows, to a file (replay_dump=32767)
+void ST_dumpFrame(const uint8_t *page);
+void ST_dumpPage(const uint8_t *page, FILE *fp);
 
 // What the gameplay sprite path did since the last log_fps line, so a
 // slow frame says which cache gave out instead of only how slow it

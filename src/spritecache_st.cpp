@@ -15,6 +15,7 @@ extern "C" {
 #include "util.h"
 #include "video_st.h"
 #include "displaylist_st.h"
+#include "deep_st.h"
 
 // Drawing from chunky costs a per-pixel gather every frame: the source
 // byte is mapped, then scattered a bit at a time into four plane words.
@@ -977,9 +978,13 @@ static bool prioUnder(const uint8_t *layer, int g0, int g1, int y0, int y1) {
 // plane, so UNDER passes the sprite behind marked foreground and MARK
 // claims it - the semantics the chunky path gets from STDL_BlitIndexed8.
 // The sprite is whole and may hang off the layer: STDL clips it.
-static void blitRec(uint8_t *layer, Rec *r, int x, int y, bool respectPrio, bool setPrio) {
+static void blitRec(uint8_t *layer, Rec *r, int x, int y, bool respectPrio, bool setPrio, uint8_t colMask) {
 	const int dx = x + r->offG * 16;
 	const int dy = y + r->offY;
+	if (g_deepDraw && !setPrio) {
+		deepBlit(layer, recPlanes(r), recMask(r), r->useG, r->useH, dx, dy, respectPrio, deepBank(ST_getRemap()[colMask]));
+		return;
+	}
 	if (respectPrio && !setPrio) {
 		respectPrio = prioUnder(layer, dx >> 4, (dx + r->useG * 16 - 1) >> 4, dy, dy + r->useH);
 	}
@@ -1051,6 +1056,10 @@ static void blitRec(uint8_t *layer, Rec *r, int x, int y, bool respectPrio, bool
 	} else {
 		++g_stPerf.blitPlainAl;
 	}
+	if (g_deepDraw) {
+		// its bank, before a MARK moves the plane UNDER reads
+		deepMasked(layer, recMask(src), src->useG, src->useH, dstX, dy, respectPrio, deepBank(ST_getRemap()[colMask]));
+	}
 	STDL_BlitSurfaceEx(view, NULL, dst, &dr, f);
 }
 
@@ -1088,7 +1097,7 @@ static __attribute__((noinline)) void sprDrawNow(uint8_t *layer, int kind, const
 			return;
 		}
 	}
-	blitRec(layer, r, x, y, (flags & kSTSpriteRespectPrio) != 0, setPrio);
+	blitRec(layer, r, x, y, (flags & kSTSpriteRespectPrio) != 0, setPrio, colMask);
 }
 
 // In play a sprite is written into the display list rather than drawn.

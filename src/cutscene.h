@@ -104,6 +104,7 @@ struct Cutscene {
 	bool _stShowFull;
 	void stBandedLoop(uint16_t num);
 	void stShow(const uint8_t *page);
+	void stCheckShown(const uint8_t *page);
 	bool stSegCacheable() const;
 	uint8_t *_stBakePage;     // a shape sprite's bake draws here
 	uint16_t _stBakeQueue[16];  // shapes seen once, baked while waiting

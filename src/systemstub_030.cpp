@@ -490,6 +490,26 @@ uint32_t ST_screenHash() {
 	return ST_hashLongs(base, bytes / 4);
 }
 
+void ST_dumpPage(const uint8_t *, FILE *fp) {
+	const uint8_t *base;
+	long bytes;
+	if (STDL_SDL2_GetShownPage(g_stub->_ren, &base, &bytes) != 0 || !base) {
+		return;
+	}
+	const long stride = bytes / 240;
+	for (int y = 0; y < 240; ++y) {
+		fwrite(base + y * stride, 1, 320, fp);
+	}
+	const SDL_Color *c = STDL_SDL2_GetRegisterColours(g_stub->_ren);
+	uint8_t rgb[256][3];
+	for (int i = 0; i < 256; ++i) {
+		rgb[i][0] = c[i].r;
+		rgb[i][1] = c[i].g;
+		rgb[i][2] = c[i].b;
+	}
+	fwrite(rgb, 1, sizeof(rgb), fp);
+}
+
 // a TT's registers take 4 bits a gun and a Falcon's are 0x00RRGGBB here,
 // as this build's own screen wrote them
 uint32_t ST_hwPaletteHash() {
