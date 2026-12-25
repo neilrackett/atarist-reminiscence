@@ -16,23 +16,25 @@ there.
 ## Finding your way
 
 Most of `src/` is upstream's engine, changed in place under
-`#ifdef ATARIST` where the ST needs something else, and under
-`#ifdef ST_PLANAR` where that something is the ST build's planar picture
-(see "The 030 build" at the end). The port's own files:
+`#ifdef ATARIST` where the Atari needs something else. One program runs
+on every machine: on a TT or a Falcon it draws the same planar picture
+with two planes more and shows it on a screen of its own (`g_deep`, "A TT
+or a Falcon" at the end). The port's own files:
 
 | File | What it is |
 |---|---|
-| `entry_atari.cpp` | where the program starts, ahead of mintlib: clears the BSS, and on a TT or a Falcon the ST build hands over to `FBACK030.TOS` |
+| `entry_atari.cpp` | where the program starts, ahead of mintlib: clears the BSS |
 | `main_atari.cpp` | `main`: reads `RS.CFG` into `g_options`, finds the data |
-| `systemstub_atari.cpp`, `.h` | the platform layer both Atari builds share, on STDL: keys, joystick and pads, the clock, the machine set-up and its log lines |
-| `systemstub_stdl.cpp` | the ST build's screen on top of it: screen modes and borders, the colours to the registers, the copy of the layer to the screen (`copyRectPlanar`) |
-| `st_palette.cpp`, `.h` | the ST's 16 colours from the engine's 256: the quantiser, the map from logical colours to slots, the fade that rides on it, the cutscene lock, custom palettes' slots; the ST build's, and the experimental build's on an ST (`ST_COLOURS`) |
-| `systemstub_030.cpp` | the 030 build's screen on top of it: STDL's SDL2 add-on on its 256-colour responsive screen, a texture over each of the engine's buffers and a push a copy of its box |
+| `systemstub_atari.cpp`, `.h` | the platform layer every machine shares, on STDL: keys, joystick and pads, the clock, the machine set-up and its log lines, and which of the two screens it gets (`SystemStub_Atari_create`) |
+| `systemstub_stdl.cpp` | an ST's screen on top of it: screen modes and borders, the colours to the registers, the copy of the layer to the screen (`copyRectPlanar`) |
+| `systemstub_deep.cpp` | a TT's or a Falcon's: STDL's responsive screen, 320x240 in 8 planes, its pages and what each owes, the 64 registers the picture uses |
+| `deep_st.cpp`, `.h` | the two bank planes of a layer on those machines: a twin of each of the ST's drawing kernels, and the ones that draw all six planes in a pass. Compiled for the 68020 |
+| `st_palette.cpp`, `.h` | the ST's 16 colours from the engine's 256: the quantiser, the map from logical colours to slots, the fade that rides on it, the cutscene lock, custom palettes' slots |
 | `video_st.cpp`, `video_st.h` | the planar layer the engine draws into (4 planes plus a priority plane, 256x224), its drawing primitives, room tiles and SGD backgrounds, perf counters |
-| `pagetrack.cpp`, `.h` | cutscene page tracking for both builds: the band of rows a scene draws in, and a box per page around what differs from the background, so copies and pushes move only that; the 030 build's page copies |
+| `segcache_st.h` | the cutscene polygon cache's records, which `video_st.cpp`'s assembler and `deep_st.cpp` both draw from |
+| `pagetrack.cpp`, `.h` | cutscene page tracking: the band of rows a scene draws in, and a box per page around what differs from the background, so copies and pushes move only that |
 | `spritecache_st.cpp` | gameplay sprites baked to planar once and kept in a RAM-sized ring |
 | `displaylist_st.cpp`, `.h` | a frame's draws written down, compared with the last frame's, only what changed redrawn |
-| `displaylist_030.cpp`, `.h` | the same for the 030 build, and the frames it decoded, kept |
 | `palette_st.cpp` | custom palettes (`PALETTE\`, `palette_custom=true`) |
 | `ym_sfx_st.cpp` | sound effects on the YM for an ST with no DMA sound |
 | `st_stubs.cpp` | empty stand-ins for the engine's other platforms, so their code is not linked |
@@ -74,14 +76,15 @@ are in `src/intern.h`.
 ```
 STCMD_NO_TTY=1 stcmd make        # non-interactive shells (agents, CI)
 stcmd make                        # interactive terminal
-STCMD_NO_TTY=1 stcmd make 030    # the 030 build, dist/FBACK030.TOS
-STCMD_NO_TTY=1 stcmd make experimental   # experiments, never released
 ```
 
 m68k-atari-mint-gcc 4.6.4 in a container
 ([atarist-toolkit-docker](https://github.com/sidecartridge/atarist-toolkit-docker)),
 C++98. It produces `dist/FLASHBAK.TOS` and `build/flashbak.elf` (with
-symbols). Check the `.TOS`'s time after a build: a filtered log has hidden
+symbols), for every machine: `deep_st.cpp` and `systemstub_deep.cpp` are
+compiled for the 68020 and linked last, so that where both kinds of
+object have a copy of an inline function an ST gets the 68000's. Check
+the `.TOS`'s time after a build: a filtered log has hidden
 a link error before, and the old binary was tested. The container only
 sees this directory, so copy anything you want `m68k-atari-mint-objdump`
 to read (an ELF from elsewhere) into `tmp/` first.
@@ -93,49 +96,33 @@ and the port moves to it in a commit of its own ("STDL v1.15.3: ..."),
 measured like any other change. A release is an annotated `v*` tag on
 STDL's `main`: its workflow rebuilds the rolling `latest` release's
 files, and the port pins the submodule to the tag and builds the
-library itself. It is on v1.43.0 (December 2026). v1.22.0 released
-STDL's SDL2 add-on (`stdl/addons/sdl2`, `stdl/docs/sdl2.md`), which
-the 030 build draws through; until then it had been pinned to the
-add-on's branch, untagged, so that what the move found could be fixed
-there before a release. v1.23.0 renamed the joystick calls
-(`STDL_JoystickKeyBind`, `STDL_PadRumble(0, ...)`: the stdl skill's
-"Moving to a newer STDL"), and its check for a blit onto its own
-memory ran for every sprite this game draws, from a borrowed view of
-the sprite cache onto a borrowed layer: play 1.6% slower on a plain ST
-until v1.23.2 asked first whether the two surfaces' bytes meet.
-v1.23.3 decides DMA sound from the `_SND` cookie alone, so an ST
-whose cookie says it has DMA sound (an emulator of it) gets the
-modules: `Mixer` asks `STDL_OpenVoices` and plays on the YM only when
-it fails. v1.24.0 added the add-on's experimental 68000 build, which
-only `make experimental` links: `FLASHBAK.TOS` and `FBACK030.TOS` came
-out byte for byte the same on it as on v1.23.3, and on v1.25.0, which
-made that build's ST screen faster, as on v1.24.0, and on v1.25.1,
-which made its 16 colours from those on screen, with a checkerboard,
-and on v1.26.0, which takes a program's own 16
-(`STDL_SDL2_SetSTColours`). v1.26.1 to v1.29.0 added nothing this game
-calls (pixel pairs, the SDL2 calls a PC program's port meets, the SDL1
-add-on, rasters on a TT). v1.30.0 has the add-on's compare
-(`STDL_SDL2_HINT_COMPARE`, "The speed round" in the 030 build's
-section) and writes a line at start-up saying whose library it is
-(`STDL_UseBanner`), which every build of the game shows before its
-splash. On it the ST build drew what `ref` draws in every replay in
-the same time (321,965ms against 321,995 on v1.26.0), and the 030
-build put up every page of three replays as before on a TT and a
-Falcon, its frames' work 11.60ms against 11.51 on a TT and 22.84
-against 22.65 on a Falcon. v1.31.0 added names to STDL's SDL 1.2
-shim, which no build of the game links: `FLASHBAK.TOS`,
-`FBACK030.TOS` and `FBACKEXP.TOS` came out byte for byte as on
-v1.30.0 but for the version in the start-up line, so nothing was
-measured again. v1.42.2, eighteen releases on, needed no change here
-and drew the same everywhere: ten replays in 321,840ms against 321,995 on a
-plain ST. Its mixer passes over voices that are playing nothing, so
-cutscenes with music took 3.8% less work on an STE; a frame of the 030
-build took 1.9% more on both machines, in the add-on's presents. It
-sets a Falcon on RGB to lines of 320 pixels, where they were 384. Its
-module player and its staged colours are the port's since then
-("STDL's player, staged colours", below). v1.43.0 has what that player
-lacked for this game, a tempo set from the program, and lets a sound
-effect borrow a module's voice, which nothing here does. `git -C stdl fetch --tags` exits
+library itself. What its versions have meant here:
+- v1.23.0 renamed the joystick calls (`STDL_JoystickKeyBind`,
+  `STDL_PadRumble(0, ...)`: the stdl skill's "Moving to a newer STDL"),
+  and its check for a blit onto its own memory ran for every sprite this
+  game draws, from a borrowed view of the sprite cache onto a borrowed
+  layer: play 1.6% slower on a plain ST until v1.23.2 asked first whether
+  the two surfaces' bytes meet.
+- v1.23.3 decides DMA sound from the `_SND` cookie alone, so an ST whose
+  cookie says it has DMA sound (an emulator of it) gets the modules:
+  `Mixer` asks `STDL_OpenVoices` and plays on the YM only when it fails.
+- v1.30.0 writes a line at start-up saying whose library it is
+  (`STDL_UseBanner`), before the game's splash.
+- v1.42.2 has a mixer that passes over voices playing nothing (3.8% less
+  work in an STE's cutscenes with music) and sets a Falcon on RGB to
+  lines of 320 pixels, where they were 384. Its module player and its
+  staged colours are the port's since then ("STDL's player, staged
+  colours", below).
+- v1.43.0 has what that player lacked for this game, a tempo set from
+  the program, and lets a sound effect borrow a module's voice, which
+  nothing here does.
+- The next has `STDL_RESPONSIVE_PIXELS`, a TT's and a Falcon's screen
+  without the library's drawing for it: 21.6K less program on every
+  machine. **The submodule is pinned to its commit on STDL's branch
+  `responsive-pixels` until it is released** (December 2026); the port
+  goes to the tag before anything here goes to `main`.
+
+`git -C stdl fetch --tags` exits
 non-zero once `latest` has moved ("would clobber"); add `--force`. A
 tag alone does not rebuild the library here, so the start-up line keeps
 the old version until `stcmd make -C stdl libstdl.a` has run. To
@@ -153,12 +140,12 @@ so build it by hand after touching shared files: the sources in
 
 - **Atari-only code sits under `#ifdef ATARIST`**, and every other path
   keeps upstream's behaviour exactly; a fix to the shared engine that
-  every build gets goes in `CHANGES.txt`. What only the ST build's planar
-  picture needs sits under `#ifdef ST_PLANAR` instead, which the ST
-  build defines with `ATARIST`, so its objects do not change when a
-  block moves between the two: compare their `objdump -d -r` before and
-  after. Options the ST adds default to
+  every build gets goes in `CHANGES.txt`. Options the ST adds default to
   0 on the desktop, so a check like `replay < 0` needs its own `#ifdef`.
+- **What draws in a layer has a twin for a TT and a Falcon** (`g_deepDraw`,
+  `deep_st.cpp`): a new kernel that writes the four planes without one
+  leaves the pixel's bank as it was, right on an ST and in another
+  palette's colour there. Run `MACHINE=tt tools/bench/verify.sh` too.
 - **The ST reads the Amiga data only** (`DATA\`, plus the optional
   `MUSIC\`, `UNPACKED\` and `PALETTE\` beside it); `detectVersion` in
   `main_atari.cpp` accepts nothing else.
@@ -207,8 +194,8 @@ Everything runs in Hatari, always cycle-exact
 (`EXTRA="--cpu-exact on --compatible on"`), through
 `stdl/tests/hatari/run.sh` (its header documents the commands). A 2.5MB
 machine is `--memsize 2560`: `2.5` there means 2MB. Neil tests on
-hardware (a 4MB Mega STE, and for the 030 build a TT with 2MB of ST-RAM
-and 4MB of TT-RAM) before anything is released.
+hardware (a 4MB Mega STE, and a TT with 2MB of ST-RAM and 4MB of TT-RAM)
+before anything is released.
 
 **A change must draw exactly what the reference draws, and the game must
 end every replay where its recording did.** The bench replays
@@ -367,9 +354,12 @@ Investigations that ended, so nobody starts them again without a reason:
   second on every machine); locking a Mega STE to 60Hz is deferred.
 - **A mono (SM124) build: parked**; neither prototype made a seamless
   mono picture at colour speed on every machine.
-- **A TT and Falcon build: released** (November 2026), `FBACK030.TOS`,
-  played on Neil's TT; a Falcon only in Hatari. Its own section at the
-  end.
+- **A TT and Falcon build of its own: replaced** (December 2026).
+  `FBACK030.TOS`, upstream's chunky drawing in 256 colours through STDL's
+  SDL2 add-on, was released from November 2026 to v0.5.6-atarist.41 and
+  played well on Neil's TT; an experimental one drew the same on an ST.
+  `git show v0.5.6-atarist.41:AGENTS.md` has their notes, and the last
+  section here what took their place.
 - **2MB machines: dropped** (2.5MB minimum since September 2026). Real
   hardware has less free than Hatari, by 70K or a lot more depending on
   what is resident (see "RAM" above).
@@ -566,766 +556,132 @@ Measured and rejected, so not worth trying again as they were:
   parse and record in one pass (-0.1%).
 - STDL's mixer: two voices a pass (~1%).
 
-## Experiments (`make experimental`)
+## A TT or a Falcon: the Amiga's own colours
 
-Builds to try things with. `make`, `make 030` and `release.yml` never
-build or publish them, and nothing here is in the player's docs.
-
-**`dist/FBACKEXP.TOS`** (November 2026) is the 030 build's game
-compiled for the 68000 and linked against STDL's experimental 68000
-build of the SDL2 add-on (`stdl/docs/sdl2.md`, "An experimental build
-for every machine"): one program for every machine. `ATARIST_030_ST`,
-which only this build defines, takes the machine check and the
-hand-over out of `__st_entry`, gives the stub's log line an ST's
-screen and on an ST makes the ST build's 16 colours (`ST_COLOURS`);
-without it the 030 stub, `video.cpp`, `game.cpp` and `cutscene.cpp`
-build to the same code as before, in the ST build and the 030 build.
-
-- **On a TT or a Falcon** it is the 256-colour game. In Hatari it put
-  up the same page and colours as `FBACK030.TOS` at every one of
-  l1r26's 640 flips, on a TT and on a Falcon on VGA. Its frames took
-  18.67ms against 18.69 (l1r26) and 21.87 against 20.76 (l3start) on a
-  TT, 32.90 against 30.97 and 43.01 against 40.33 on a Falcon: the
-  game and the add-on's compositor are 68000 code, the conversion's
-  assembler the same.
-- **On an ST, an STE or a Mega STE** the add-on cuts the palette to 15
-  colours and black and shows the 256x224 picture on STDL's tall
-  screen, 240 rows with the bottom border open
-  (`Screen: ST, 8 bits (emulated), 240 rows` in `RS.LOG`), or with
-  `crop_screen=true` on ST Low, the picture's middle 200 rows, whose
-  three pages need no wait for the blank. It is for trying the 030
-  build's game where there is no TT or Falcon, not for playing.
-- **What a frame costs there** (l1r26 in Hatari, music off, ms):
-
-  | | STE | Mega STE |
-  |---|---|---|
-  | As first built | 225 | 122 |
-  | STDL v1.25.0, 240 rows | 111 | 65 |
-  | STDL v1.25.0, `crop_screen=true` | 99 | 54 |
-  | Colours from the screen, 240 rows | 119 | 69 |
-  | Colours from the screen, `crop_screen=true` | 106 | 58 |
-  | The ST build's colours, 240 rows | 113 | 66 |
-  | The ST build's colours, `crop_screen=true` | 101 | 55 |
-
-  So 18 frames a second on a Mega STE where there were 8.2. Where it
-  went, a Mega STE's frame:
-  - 27% was `AMIGA_planar16`, upstream's bit loop decoding a
-    character's frame to chunky, twice a frame; this build takes the ST
-    build's table decoders (`video.cpp`) and keeps the frames it
-    decoded (`stChunkyFrame` in `game.cpp`, named by their bytes'
-    address and the two epochs, as the bakes are; 162K from the heap):
-    122 to 84, then 59 to 54. The 030 build has had both since ("The
-    speed round" in its section);
-  - the add-on converts only the groups of a pushed box that differ
-    from what the screen has, as the engine pushes every block it drew
-    on, changed or not: its conversion went from 20ms a frame to 6
-    (84 to 70);
-  - the tall screen's two pages make every present wait for the blank,
-    10ms a frame: `crop_screen=true`.
-
-  Every replay ended where its recording did; with the add-on's check
-  on, every flip agreed; and the front layer's hash at every frame of
-  l1r26, l1r45fight, l2start, l3start and l5start is the 030 build's
-  (`FHASH.BIN`, on a TT, where this build's pages and colours are the
-  030 build's too, flip for flip).
-- **The 16 colours are the ST build's** (November 2026). On an ST this
-  build runs `st_palette.cpp`, the ST build's quantiser, map and
-  cutscene lock, fed by the same calls in `video.cpp`, `game.cpp` and
-  `cutscene.cpp` (`ST_COLOURS`), on the engine's colours kept where
-  the ST build keeps them (the stub's `_cols` is `STPalette`'s `_pal`
-  in this build). At each present it hands the add-on the map and the
-  16 colours when they changed (`giveColours`,
-  `STDL_SDL2_SetSTColours`), and a fade is the 16 dimmed under the same
-  map, which the add-on writes to the registers alone, as the ST build
-  does. A new map is a screen converted again, with the add-on's
-  checkerboard of two slots for a colour between them
-  (`checkerboard=false` in `RS.CFG`, read by this build alone, turns
-  it off). On a TT or a Falcon none of it runs: `g_stpal` is null and
-  every call that feeds it returns at once.
-  - Before, the add-on made them from the colours on screen, so they
-    moved with what each screen showed ("the palette is different on
-    every screen", Neil, on a Mega STE). Scored on the host over 15
-    frames of the bench replays against what a TT showed, those had
-    taken the error a pixel after a 2x2 average from 84 to 38 on an ST
-    and from 83 to 23 on an STE, against the palette as a whole (STDL's
-    `st.c` has the figures); the ST build's colours were not scored so.
-  - Checked against `FLASHBAK.TOS`: with `replay_dump` this build
-    writes its map and 16 colours after the layer, and frame 300 of
-    l1r26 on an STE showed the same colour on every pixel but a 16x18
-    box where the two builds draw the inventory icon a step apart.
-    Every frame of eight cutscenes (1,157 on an STE) had the same 16
-    colours as the ST build's. The slots' order differs: the quantiser
-    and the cutscene lock keep colours in the slots they already hold,
-    and the two builds come to a screen with other colours up (the ST
-    build writes its splash to the screen itself).
-  - It is faster: the add-on no longer checks each changed block for
-    colours it has not seen or makes its maps again, and the ST
-    build's quantiser runs at a palette change, remembering its last
-    four merges, where a cutscene's colour changes are 16 registers.
-    l1r26 and l3start took 2.2-4.4% less a frame on an STE and a Mega
-    STE, cropped and on 240 rows (Mega STE cropped, l1r26: 57.39 to
-    55.24ms), and the work of 0x00, 0x34 and 0x39 on a Mega STE, every
-    frame drawn, 7.8% less (87.9s to 81.1s).
-  - On a TT, l1r26 and l3start put up what `FBACK030.TOS` puts up at
-    every flip, and the intro, level 1's opening and 0x39 every frame,
-    screen and colours.
-- **Cutscenes' colours, tried and dropped** (November 2026): the
-  cutscenes switched to the add-on's colours from the palette as a
-  whole, the cheaper way, and back after. On a Mega STE, every frame
-  drawn, the intro's work went from 12.1s to 11.3s and level 4's second
-  part (0x39) from 32.8s to 29.3s, but voyage's (0x34) from 49.4s to
-  51.3s, 3% less over the three, and their colours went flat and muddy
-  (screenshots of 0x39). The colour work in those scenes was at most a
-  fifth of the push: a count after a palette change (0x39 counted 11
-  times, 228ms each then; the count is assembler and twice as fast
-  now), maps made again, the screen converted after each. The rest is
-  converting what changes. STDL's `AGENTS.md` has the add-on's side.
-- The game still decodes planar sprites to chunky, draws them and
-  converts the result back to planes, which the ST build's bakes never
-  do: the ST build runs the bench replays at 23-55ms a frame on a
-  plain ST, where this build takes 106 on an STE (cropped).
-- Not run: the title, music, a plain ST (no DMA sound, so
-  no sound device there), a Falcon on RGB, any real machine. The
-  border has its usual trouble on hardware ("Overscan on hardware:
-  parked").
-- Run it as the 030 build is run (`tmp/tt/r030.sh` takes the binary),
-  or on an ST with `stdl/tests/hatari/run.sh` and an ST's TOS.
-
-## The 030 build: a TT or a Falcon in 256 colours
-
-Begun on branch `tt` in October 2026, on `main` and released since
-November 2026, where `release.yml` publishes it beside `FLASHBAK.TOS`.
-It has played well on Neil's TT (2MB of ST-RAM, 4MB of TT-RAM); no
-Falcon has run it. `make 030` builds
-`dist/FBACK030.TOS` for a 68020 or better, which sits beside
-`FLASHBAK.TOS` and reads the same Amiga data. What it is for is colour:
-TT Low and the Falcon's 8-bit modes hold the Amiga's palette exactly, 12
-bits a colour, so every room and scene shows in its own colours where
-the ST quantises them to 16.
+Since December 2026 `FLASHBAK.TOS` is the game on every machine. On a TT
+or a Falcon it shows the Amiga's own colours, all 224 rows of the picture,
+on a 320x240 screen: "deep" in the source. Until then those machines had
+a program of their own ("Settled, parked and closed"). **Everything below
+was measured in Hatari: no real TT or Falcon has run it yet.** Neil has a
+TT to try it on, and no Falcon.
 
 **How it is put together:**
-- **Two macros.** `ATARIST` is the platform both Atari builds share:
-  STDL, `RS.CFG`, the title's menus, the sound, record and replay, the
-  pacing, `UNPACKED\`. `ST_PLANAR` (defined in `intern.h` for an
-  `ATARIST` build without `ATARIST_030`) is the ST build's planar picture:
-  `video_st.cpp`, the bakes, the display list, the cutscene caches and
-  frame skipper. The 030 build leaves the planar files out
-  and draws with upstream's chunky code, as the desktop build does.
-  `ST_COLOURS`, the ST's 16 colours (`st_palette.cpp`), is the ST
-  build's and the experimental build's ("Experiments", above), not
-  the 030 build's.
-- **Two stubs on one base.** `systemstub_atari.cpp` is the shared
-  platform layer. It has no data members, so the ST stub kept its
-  layout when it was split out of it.
-- **No FPU needed.** The toolchain's `m68020-60` libraries assume an
-  FPU, and their mintlib will not start without one ("requires a 68881",
-  on a stock Falcon). So the objects build for the 68020 with
-  `-msoft-float` and link against the 68000 libraries.
-- **Anything but a TT or a Falcon gets a message.** `__st_entry` reads
-  `_MCH` in 68000 instructions before anything else runs, and on any
-  other machine prints where the ST version is, waits for a key and
-  quits. Before that, an ST got as far as `main`'s first `printf` and
-  bombed. `_MCH` rather than `_CPU`, because an ST with a 68030 card
-  would run the code but has neither machine's modes. Checked on an ST
-  (TOS 1.04, with no cookie jar, and 2.06) and a Mega STE.
-- **The ST build hands a TT or a Falcon to this one**, so a player
-  launches `FLASHBAK.TOS` on any machine. On a TT or a Falcon with
-  `FBACK030.TOS` beside it, `__st_entry` gives back all of the program
-  but its basepage and its own code, starts `FBACK030.TOS` and ends
-  with its exit code; without the file it goes on as the ST build, as
-  an STE. TOS cannot replace a running program, so what it keeps stays
-  under the 030 build: 1,090 bytes, as `entry_atari.cpp` is first in
-  the Makefile's list and sits straight after crt0, and Mshrink keeps
-  the start of a program's memory. From `main` it would have kept
-  about 800K of a 4MB Falcon (its code, BSS and 64K stack). Nothing is
-  copied, so no cache can hold a stale copy. In Hatari the 030 build
-  had 2,748K free started so on a Falcon against 2,750K started itself
-  (2,657K against 2,658K on a TT), and a replay ran frame for frame
-  the same either way. A broken `FBACK030.TOS` gets "would not start"
-  and a key, as the ST build is gone by then; a player who wants the ST
-  build on a Falcon removes the file.
-- **Sound Quality is always High** (12517Hz, where the ST build mixes
-  at 6258 by default). Options has no line for it, and
-  `sound_quality=` in `RS.CFG` is overridden. With the modules
-  playing, High adds 2.6-3.6% to a TT's cutscene work and 4.8% to a
-  Falcon's. A Falcon is said to have no 6258Hz DMA sound at all (a
-  Falcon FAQ: that rate is its pause), which is not checked.
-- **The screen is STDL's SDL2 add-on's** (`stdl/addons/sdl2`,
-  `stdl/docs/sdl2.md`), since November 2026, on STDL's responsive
-  screen (`STDL_UseResponsive(COLOUR | HEIGHT)`, `stdl_responsive.h`):
-  320x240 in 8 interleaved planes, the display's own layout. Only this
-  build links it (`STDL_SDL2_LIB` in the Makefile, its headers on the
-  030 objects' path alone); the stub is one of its programs, with
-  STDL's keyboard, pads, voices and clock beside it as the ST build has
-  them. STDL does what the stub had done itself through the XBIOS, and
-  more:
-  - the mode: TT Low, 480 lines, on a TT; on a Falcon 8 bits on VGA
-    (320x240, the VIDEL doubling the lines) or on RGB and a TV (240
-    lines of 320 pixels, PAL or NTSC as the desktop had it; until
-    v1.42.2 a 384-pixel line in overscan). A mono monitor, TT High on a
-    TT, is refused with a message;
-  - two or three pages in ST-RAM (`STDL_SDL2_HINT_PAGES`), the 256 colours, the VBL rate
-    measured after the mode set, and the keyboard and pads with the
-    mode (`STDL_OpenInput`, which STDL v1.18.0 added for this build, is
-    no longer called);
-  - the desktop back at every exit: `error()`, `exit()` and a crash,
-    through GEMDOS's terminate vector, where the stub's `atexit` missed
-    the last. Its colours are copied from the registers, as the stub
-    did: `VgetRGB` read all black under TOS 4.04's desktop.
+- **One planar layer, two planes more.** Everything the game draws takes
+  its colours from one bank of sixteen: the background palette or the
+  object one, the text's, the extra one level 2 has. So the ST's four
+  planes carry on as they are, each colour in its own place in its bank,
+  and two planes more say which bank a pixel is in. They follow the
+  priority plane in a layer, a long a group (`kDeepLayerSize`, 50,176
+  bytes against 35,840), and `ST_getRemap()` gives a colour as
+  `bank << 4 | place`. Each drawing call of `video_st.cpp` and
+  `spritecache_st.cpp` does its four planes and then, where `g_deepDraw`
+  is set, calls its twin in `deep_st.cpp` for the two. The display list,
+  the bakes, the room cache, the cutscene caches and the page tracking
+  are the ST's, unchanged.
+- **Where it pays, one pass draws all six:** a baked sprite (`deepBlit`,
+  which shifts as it goes, so no copy shifted to a phase is made here), a
+  cached polygon's rows (`deepRows`), a cutscene's shape sprite
+  (`deepShape`), the push (`deepPush`).
+- **The machine is asked once**, `_MCH` in `SystemStub_Atari_create`.
+  `ab=0x2000000` keeps the ST's 16 colours and its screen on a TT or a
+  Falcon, for comparing.
+- **68020 code in a 68000 program.** Only `deep_st.cpp` and
+  `systemstub_deep.cpp` are compiled for it, and nothing in them may run
+  on an ST. No FPU is needed.
+- **The screen** is STDL's responsive one (`stdl/docs/responsive.md`), 8
+  interleaved planes, with `STDL_RESPONSIVE_PIXELS`, as nothing here calls
+  the library's drawing on it. A layer's six planes are the screen's
+  planes 0-5, and plane 6 is set under the picture and nowhere else: the
+  picture's colours are registers 64-127, and register 0 stays black,
+  which is the frame round the picture and a Falcon's border on RGB.
+- **Three pages, each owing what was pushed since it was last drawn on**,
+  as a mask of 16-pixel groups for each band of eight rows; before a page
+  goes up it is caught up from the one on show. The engine pushes boxes as
+  if to one screen that keeps them, and the title breaks anything that
+  assumes its buffer holds what the screen shows: it decodes its picture
+  into a buffer it has pushed black, and reveals it two rows a step. With
+  two pages (`screen_pages=2`) Flip waits for the blank that shows its
+  page.
+- **On a TT both of a row's lines are written by the port**, and nothing
+  is reported to STDL, whose present copies one box round everything
+  reported.
+- **Colours are staged**, so a page and its colours go up together, and a
+  fade is colours alone. A cutscene's banks are its four slots in order,
+  so that a shadow's OR on the logical colour is one on the bank.
+- **`screen`, `refresh_rate`, `palette_custom` and `sound_quality` do
+  nothing there**: Options leaves out the first two and the last, and
+  sound is always mixed at 12517Hz.
 
-  The add-on is the conversion and the page keeping this stub had of
-  its own on STDL's screen, moved into STDL and made general for any
-  8-bit chunky program: the pages hold byte for byte what the stub's
-  own conversion put there, and what the XBIOS stub's screen held.
-  Before that, SDL 1.2 set the mode and the colours in the first version, and
-  cost more than that was worth: 240K of code (699K against 442K), a
-  75-150K chunky surface it never used, start-up traps (its `Super(0)`
-  toggle, its input driver, its clock), updates wrong on two machines
-  (a TT's doubled 320x240 put a box not at the top on line y rather
-  than 2y; a Falcon on RGB drew 32 pixels left of centre), and a chunky
-  mode on a Falcon with a SuperVidel, where planes would be garbage.
-- **Each page owes what was pushed since it was last drawn on.** The
-  engine pushes boxes as if to one screen that keeps them all, and the
-  add-on's screen keeps them: a texture lies over each of the engine's
-  buffers (`STDL_SDL2_CreateTextureFrom`, no copy), and `copyRect` is an
-  `SDL_RenderCopy` of its box rounded out to 16-pixel groups, the whole
-  groups the stub's own conversion converted. The add-on keeps a mask
-  of groups a row for each page and ORs every pushed box into all of
-  them. Of what the page drawn on owes, this frame's boxes are
-  converted from the textures and the rest is copied from the page last
-  put up, which holds the screen as it stands. So the stub is one
-  screen to the engine whatever the engine does with a picture between
-  pushes: a frame's boxes from one picture are converted before a box
-  from another, before that picture can change. A frame that pushes
-  nothing does not flip.
-  - Rows needing the same blocks go up as one box (`Video::updateScreen`,
-    this build's branch), as the ST build sends them: a copy through
-    the add-on costs a Falcon about 1,060 cycles (STDL `6274603`;
-    2,033 before it), mostly its code fetched from ST-RAM, where the
-    stub's own push had been an OR a row. Play's copies went from 16 a
-    frame to 9.5.
-  - The stub's first version converted everything a page owed from this
-    frame's picture, which is right only if the engine's buffer holds
-    what the screen shows outside this frame's boxes. The title breaks
-    that: it pushes its buffer black, decodes the picture into it and
-    reveals it two rows a step, and the pages that owed the black push
-    showed the whole picture, every other frame of the wipe (Neil, in
-    Hatari). The replays and the cutscene bench never show the title,
-    so `tmp/tt/title030.sh` runs it with the screen check on and quits
-    from the menu: 37 of 65 flips unlike their pushes then, none now.
-  - `kBlockDirty` = 2 is no help here: it pushes a block on the frame
-    after it was drawn on too, for the erase after a sprite moves, and
-    with two pages a sprite drawn once would come back every other
-    frame (traced, not built).
-  - On a TT the conversion writes both of a row's lines itself, half
-    the stride apart, and reports nothing, so Flip has nothing to copy:
-    STDL's present copies one box a page round everything reported, and
-    gameplay's scattered boxes would have made that most of the screen.
-- **The colours are staged** (`STDL_StagePalette`): the stub's
-  palette is the renderer's (`STDL_SDL2_SetRenderPalette`), and what
-  `SDL_SetPaletteColors` changes in it is set just before Flip, written
-  in the blank that shows that page, so a new room's picture never goes
-  up in the old colours or the old in the new. STDL's 8-plane screen
-  wrote them at once until this build asked for that (STDL `1fc5843`),
-  and its voices now write them before they mix. A fade is colours
-  alone: each step is staged at once (`STDL_SDL2_StagePalette`) and
-  lands in the next blank. The stub hands the renderer the engine's
-  changes once, before the present: a cutscene sets 32 entries a
-  frame, and a call of the renderer's for each cost a Falcon's level 1
-  opening 1.8ms a frame.
-- **Register 0 is black everywhere.** It is also the colour of the
-  border round the screen memory, which nothing drawn can reach (a
-  Falcon's on RGB), and the game's colour 0 is a room's background, so
-  the jungle had a teal border. Every pixel is XORed with `0x70` as it
-  is converted (the add-on's border index, `STDL_SDL2_SetBorderIndex`),
-  and the palette goes to the registers permuted to match:
-  colour 0 lands on register `0x70`, and register 0 gets slot 7, which
-  the Amiga data never uses, held black.
-- **The conversion** is the add-on's (`stdl/addons/sdl2/src/c2p*.c`):
-  ten merges a 16-pixel group, the planes coming out in screen order,
-  and the XOR done as the inversion of planes 4-6 at the end, in loops
-  built for that one border index (`c2px.c`). Every box goes through
-  assembler that spreads its writes to ST-RAM among the next group's
-  arithmetic (on a TT, one store a merge) and carries its pipeline from
-  row to row, a box one call. Each loop must fit the 68030's 256-byte
-  instruction cache, 240 bytes at any alignment, and STDL's build
-  measures them and fails past that. Until STDL v1.23.0 a copy of the
-  group before each loop made it 428 bytes, refetched in part every
-  row, and boxes under 4 groups went through the C twin; with the new
-  loops play took 8.0% less on a TT (23.29 to 21.43ms a frame) and 3.3%
-  on a Falcon (44.23 to 42.75), cutscene work 7.7% and 5.2% less, every
-  frame as before. A first C version had not fitted at all, and took
-  twice the time SDL's own conversion took. STDL tests it: the C on
-  the host against a pixel-by-pixel reference (`test_c2p`), and the
-  assembler against the C on the machine (`SDL2CHK.TOS`), which the
-  stub had done at start-up ("Planes:" in `RS.LOG`, gone with it).
-- **Only what was drawn on goes back each frame.** Upstream copies the
-  whole background layer over the front one before every gameplay frame,
-  57K each way; this build puts back only the blocks that change
-  (`Video::restoreBlocks`; since December 2026 the display list says
-  which, "The display list" below). The whole layer still comes back after a full
-  refresh, or after anything but the game loop has updated the screen (a
-  cutscene, a menu, the inventory). The replays' frame hashes are the
-  front layer's, and all ten matched before and after. Its rows are
-  copied a few longs at a time in the loop: a `memcpy` a row was 160
-  calls a frame, and where mintlib's `memmove` fell in the 68030's
-  instruction cache against the loop moved a Falcon's frame 0.4-0.8ms
-  from one build to the next, as the add-on's size moved the library.
-- **Polygon spans are filled in the loop** (`Graphics::fillArea`, this
-  build's branch), not through `memset`: a call a span was 560 a frame
-  in level 1's opening, and where `memset` fell against the loop in the
-  instruction cache moved a Falcon's frame 1.8ms between builds that
-  differed only in the add-on.
-- **Cutscenes move only what changed, tracked by the ST's code.** A
-  scripted scene runs in the ST build's banded loop (`stBandedLoop`) on
-  its page tracking, which both builds compile (`pagetrack.cpp`): the
-  band of rows the scene draws in, and for each page a box around where
-  it differs from the background. A restore, a page copy and the push to
-  the screen take that box, not the band. The 030 build's pages, a byte
-  a pixel, have their own `ST_copyPage`, `ST_clearLayer` and
-  `ST_fillRect` there, and its chunky drawing touches the pages as the
-  ST's planar drawing does: a polygon and an ellipse their box, a line
-  its box once, a point and a glyph their own.
-  - The drawing's touches are gathered on the side (`pageTouchLater`, a
-    few compares a primitive) and handed over when something reads the
-    tracking. A Falcon runs its code from ST-RAM: `pageTouch` inlined at
-    every polygon cost its level 1 opening (0x00) 7-8ms a frame, more
-    than the smaller restore saved, and a touch a point, through
-    `drawPoint`, put a TT's at 85ms a frame against 60.
-  - Against the band it replaced (rows 50-178 of every page, every
-    frame), the cutscene bench's work fell 21.1% on a Falcon and 21.8% on
-    a TT (music off, every frame drawn). The band itself had taken 29%
-    off a Falcon's. `ab=0x400000` turns the tracking off: every copy and
-    push then takes the whole page, in both builds.
-- **The frame skipper is the ST build's** (`frame_skip`, on by
-  default). That covers:
-  - the scripted clock;
-  - frames not drawn where a part does not build on the last, and
-    hidden where it does;
-  - the prescan that finds those parts;
-  - the per-frame `CUT` and `CUTSUM` log lines.
-
-  Only the planar parts stayed behind (the palette lock, idle bakes). In
-  the prescan, `op_drawShape` returns at once, as the ST's does. Voyage's
-  text loop no longer sleeps there, in either build: it waited 1.1s
-  before the scene began.
-- **Sines come from the ST's table.** The 030 build's soft-float
-  `sin`/`cos` differed from the table in one frame of 0x2F. The table is
-  the formula in double precision, which the ST and desktop builds use,
-  so that frame is now drawn as they draw it.
-
-**Measured** in Hatari (`--mmu off`, 4MB, no TT-RAM; a TT at 32MHz with
-TOS 3.06, a Falcon at 16MHz with TOS 4.04 and VGA), cutscenes as their
-work against their budget (music off, every frame drawn):
-
-| | TT, this build | Falcon, this build | Falcon, ST build |
-|---|---|---|---|
-| Replay l1r26, ms a frame | 16.1 | 31.5 | 11.7 |
-| Intro | 26% | 54% | 16% |
-| Level 1's opening | 44% | 87% | 24% |
-
-With the player's settings (music on, frame skipping on), the frames
-shown:
-
-| | TT | Falcon |
-|---|---|---|
-| Intro | 98% | 93% |
-| Level 1's opening | 100% | 92% |
-| Voyage (0x34) | 98% | 86% |
-| Level 4, part 2 (0x39) | 97% | 66% |
-
-The longest run of frames not shown was one on a TT and three on a
-Falcon.
-
-- **Correctness:**
-  - Every replay ends where its recording did, its frames hash the same
-    as with SDL, and the pictures are right on a TT and on a Falcon on
-    VGA and RGB. Dropping SDL changed no timing.
-  - The band drew exactly what the whole page drew: every frame of the
-    cutscene bench's nine scenes, the credits to their end, on a TT and
-    on a Falcon on VGA, and three scenes on RGB, 12,362 frames, each
-    hashed from the screen. The tracking draws exactly what the band
-    drew, on a TT and on a Falcon on VGA (5,825 frames each; RGB was not
-    run again).
-- **Where the time went:** in Hatari these machines are bound by
-  memory, not the CPU. A Falcon at 32MHz took exactly as long as at 16
-  (its start-up speed loop did speed up), and everything sits in
-  ST-RAM. So the gains came from moving fewer bytes:
-  - the layer restore: -25% of a gameplay frame on both;
-  - converting straight from the layers: -15% of a cutscene frame;
-  - the band in cutscenes: another -29%;
-  - only what changed, inside the band: another -21%.
-- **The TT has room to spare, and the Falcon keeps up.**
-  - In play, 31.5ms a frame is just inside a 30Hz step (17ms since
-    the speed round, below).
-  - Its cutscenes are within their budget on average, and the frame
-    skipper keeps them at their scripted pace. Before this they ran up
-    to 48% slow (level 1's opening, music on).
-  - The push is a quarter of a Falcon's intro frame now (26%; 46% with
-    the band). Where everything moves, the box is the band: level 4's
-    second part (0x39) spends 28ms of a frame on the push and 8 on the
-    restore, and 54 drawing, against a budget of 64.
-  - The ST build's planar caches still do far less work than upstream's
-    chunky drawing.
-- **Set aside on the way (TT):** rows written twice into a 480-line
-  surface (27.4ms a frame, 121% in the intro); SDL's doubled mode
-  updated from the top (42.4ms, 84%); SDL's routine fed the layers
-  directly, which cannot do the XOR (16.4ms, 66%).
-
-**On STDL's screen** (November 2026, three pages; against the XBIOS
-stub on the same STDL, in Hatari as above):
-- **Correctness:** every replay put up what the XBIOS stub put up, frame
-  for frame, the page and its colours (`SHASH.BIN`), on a TT and on a
-  Falcon on VGA and RGB, with two pages and with three; the screen
-  check agreed at every flip. So did every scene of the cutscene bench,
-  the credits to their end (`CUTHASH.BIN`, `CUTPAL.BIN`): 5,825 frames
-  on each machine, with two pages and with three.
-- **In play** (the ten replays, which are not paced; Flip's wait taken
-  out): a frame's work went from 23.03 to 23.84ms on a TT (+3.5%) and
-  from 44.18 to 46.03 on a Falcon on VGA (+4.2%); l1r26 16.4 to 17.3
-  and 31.7 to 33.6. A page drawn three frames ago must catch up on
-  three frames' boxes besides this one's, where the one screen caught
-  up on two. Flip waited 1.1ms a frame on a TT and 0.2 on a Falcon.
-  With two pages it waits for the VBL that shows its page: 31.85 and
-  53.87ms a frame with the wait, which in play would hold a Falcon's
-  frame to three VBLs at 60Hz, past the 30Hz step.
-  - The first version, which converted every owed box from the
-    engine's picture (the title's flicker), took 23.64 and 45.61. The
-    copy from the page last shown read both of a TT row's lines (24.54)
-    and ORed each box into every page's mask (47.21 on a Falcon) until
-    it read a row's first line once and folded the frame's boxes into
-    the other pages once a frame.
-- **Cutscenes** (eight of the bench's scenes, the credits left out):
-  - work, music off and every frame drawn, up 8.8% on a TT and 7.4% on
-    a Falcon on VGA (two pages: 40% and 22%);
-  - frames shown with the player's settings, TT 99.1% to 98.9%, Falcon
-    on VGA 90.7% to 89.0% (two pages: 98.2% and 84.8%).
-- **Memory:** the largest free block at a level's load went from 1,633K
-  to 1,304K on a TT (4MB, no TT-RAM) and from 1,800K to 1,622K on a
-  Falcon on VGA, the pages' ST-RAM; the bank arena kept its 384K and no
-  room took longer to enter. `FBACK030.TOS` went from 452,136 bytes to
-  480,901, STDL's 256-colour code about 25K of it.
-- **What it bought:** no tearing (the stub converted into the screen
-  being shown), colours that change with their picture, the desktop
-  back after a crash, the display's rate measured, and the mode set,
-  desktop and registers no longer the port's code.
-
-**On the SDL2 add-on** (November 2026, three pages; against the stub
-with its own conversion on STDL's screen, in Hatari as above):
-- **Correctness:** every replay put up what that stub put up, frame for
-  frame, the page and its colours, on a TT and on a Falcon on VGA and
-  RGB, with three pages and with two, on a TT with TT-RAM, and
-  `FLASHBAK.TOS` handing over; the screen check agreed at every flip.
-  So did every scene of the cutscene bench, the credits to their end,
-  on all three, and the title (65 flips). The ST build, relinked on the
-  new STDL (its `event.c`), drew what `ref` draws in every replay, in
-  the same time (320,185ms against 320,200).
-- **In play** (the ten replays): 24.44ms a frame against 24.79 on a TT
-  (-1.4%), 44.44 against 46.23 on a Falcon on VGA (-3.9%).
-- **Cutscenes** (eight scenes, the credits left out): work, music off
-  and every frame drawn, 30,055ms against 32,195 on a TT (-6.6%) and
-  60,040 against 63,575 on a Falcon (-5.6%); frames shown with the
-  player's settings, TT 98.9% to 99.2%, Falcon 89.0% to 90.4%.
-- **Memory:** 10K less free at a level's load (1,262K against 1,272K
-  on a TT, 1,579K against 1,589K on a Falcon); `FBACK030.TOS` 491,149
-  bytes against 481,510.
-- **How it got there.** On the add-on as it first stood, every picture
-  was right but a Falcon's frames were 8.3% slower in play and its
-  cutscene work 5.1% more. Profiled (symbols at TEXT `0x1efe4` on a
-  Falcon with TOS 4.04; `tmp/tt/p030.sh` and `pc030.sh` run one replay
-  or scene under the profiler, `tmp/tt/profdiff.py` compares two):
-  - a copy took 269 instructions and 2,033 cycles, and the catch-up
-    read the renderer's fields again for every long: fixed in the
-    add-on (STDL `6274603`), and play's boxes merged (above);
-  - a palette entry a call to the renderer: sent once a frame (above);
-  - mintlib's `memmove` and `memset`, which move with the add-on's
-    size, against `restoreBlocks`'s and `fillArea`'s loops in the
-    instruction cache: those loops copy and fill inline now (above).
-- **Tried and dropped:** the assembler for boxes narrower than 4 groups
-  too, while its loops were 428 bytes (the conversion 5.67ms a frame to
-  6.55 on a Falcon; STDL v1.23.0's loops, which fit the cache, take
-  every box); the C loop with post-increments (gcc 4.6 built the same
-  code); the stub padded so the layers sat where they had (no change:
-  not their alignment).
-
-**The speed round** (November 2026; Hatari as above, three pages,
-against the build as released, on STDL v1.26.0; the last step is on
-v1.30.0). A frame's work in play
-fell 54% on both machines, every picture as it was. Work is a frame's
-time less Flip's wait for the blank: on a TT what is saved becomes a
-longer wait, and a replay's frames went only from 23.15ms to 18.36
-(a Falcon's from 43.00 to 22.08).
-
-| The ten replays, ms of work a frame | TT | Falcon on VGA |
-|---|---|---|
-| As released | 21.50 | 42.79 |
-| The table decoders and the block masks | 13.10 | 25.89 |
-| Decoded frames kept | 11.51 | 22.65 |
-| The newer STDL and its compare | 9.90 | 19.57 |
-
-- **Sprites are decoded by the ST build's table decoders**
-  (`video.cpp`, every Atari build's now). Upstream's `AMIGA_planar16`
-  tests a bit at a time, and this build ran it for a character's frame
-  and every object piece at every draw: 8.1ms of a Falcon's 28ms frame
-  in a profile of l1r26, and `AMIGA_decodeSpc` 1.6 more. Voyage (0x34)
-  decodes with it too: 67% of its budget to 50 on a Falcon.
-- **Decoded frames are kept** (`stChunkyFrame` in `game.cpp`, first the
-  experimental build's): the last 24 character frames and 64 object
-  pieces, named by their bytes' address and the two epochs, as the
-  bakes are. 162K, taken at start-up so that it never sits between one
-  level's data and the next. `ab=0x800000` turns it off. Trying the
-  slot after the last one found before the search, as a frame draws
-  its pieces in the order they were kept, gained nothing (19.62ms
-  against 19.57).
-- **Dirty blocks are two masks a band** (`_blkTwo`, `_blkOne`):
-  upstream's count a block, 2 when drawn on and down one a push, as
-  two bits, a band's 32 blocks a long. The push and the restore each
-  read 28 longs where they went through 896 bytes, twice a frame, and
-  a mark is an OR a band: 4.7% of a Falcon's frame and 4.8% of a TT's
-  (21.39ms to 20.38 and 10.82 to 10.30, before the rest was tidied).
-- **The add-on compares what the engine pushes**
-  (`STDL_SDL2_HINT_COMPARE`). The engine pushes every block it drew
-  on, and a character drawn again as he stood is most of them: l1r26
-  pushes 217 groups a frame, of which 57 changed. The add-on keeps a
-  chunky copy of the screen, 76.8K, compares each pushed group with it
-  and converts the ones that differ, about 70 cycles for a group the
-  screen has. `ab=0x1000000` turns it off.
-  - Play: 14% less work on both machines, off and on in one binary
-    (11.60ms to 9.90 on a TT, 22.84 to 19.57 on a Falcon). The push
-    less its flip went from 4.38ms to 2.72 on a TT and from 8.70
-    to 5.49 on a Falcon. l2start, where 202 of 350 groups pushed had
-    changed, gained nothing (a Falcon's 27.38ms to 27.54).
-  - Cutscenes (eight scenes, music off, every frame drawn): 3.9% less
-    work on a TT and 3.2% on a Falcon. Level 4's second part (0x39),
-    the Falcon's heaviest, 13% less; 0x41, 22 frames, 6% more; voyage
-    1.8% more.
-  - It had been tried earlier in the month and set aside at 1.3ms of a
-    Falcon's 31ms frame, where this saves 3.3, and nothing on a TT,
-    whose frames were timed with the wait. That code was not kept; its
-    compare was C, about 110 cycles a group against the assembler's
-    70. STDL's `AGENTS.md`, "The SDL2 add-on", has the add-on's side.
-- **Cutscenes** as a whole (the same eight scenes): 27.7s of work to
-  23.5 on a TT and 56.8s to 48.8 on a Falcon. Voyage 26% less, from the
-  decoders; 0x39 18% less; 0x41 5% more on a Falcon. With the player's
-  settings a Falcon showed 93.2% of their frames against 92.3%, and
-  132 of the 154 in 0x39's first part against 117.
-- **The experimental build** got the masks with this build's code and
-  the compare's assembler from STDL, where its ST screen had compared
-  in C: l1r26 and l3start, cropped, 89.56 and 106.60ms a frame to 85.81
-  and 102.45 on an STE, 49.63 and 59.40 to 47.81 and 57.37 on a Mega
-  STE (the new STDL against v1.29.0, the game the same), every replay
-  ending where its recording did.
-- **Memory:** 250K less free at a level's load, the kept frames, the
-  chunky copy and its bookkeeping: 1,285-1,397K on a 4MB Falcon (it was
-  1,536-1,648K) and 968-1,080K on a 4MB TT with no TT-RAM (1,219-
-  1,331K). The bank arena keeps its 384K. With TT-RAM both are there:
-  1,476K against 1,615K at level 5's load on 2MB and 4MB.
-- **Correctness:**
-  - Every replay ends where its recording did, and puts up the page
-    and colours at every flip that the code before the round put up:
-    the ten on a TT and three on a Falcon on VGA, and against the
-    released binary itself three on RGB and four on a TT with 2MB of
-    ST-RAM and 4MB of TT-RAM. The add-on's screen check agreed at
-    every flip, and at the title's 65.
-  - Eight cutscenes drew every frame as the released binary draws it,
-    screen and colours, on a TT and on a Falcon on VGA (1,157 frames
-    each), and three of them on RGB.
-  - The ST build's objects are as they were (`objdump -d -r`), but for
-    `main_atari.o`, which has `ab=`'s range.
-- **On Neil's TT** (16 November 2026) it "feels really smooth". A
-  real TT takes 2.3 times as long as Hatari's over the same code
-  (STDL's CPUCHK), so its frames in busy rooms were likely past the
-  30Hz step as released. No `RS.LOG` from it has been set against
-  these figures, and no Falcon has run it.
-
-**The December 2026 round** (Hatari as above, three pages; the ten
-replays, ms of work a frame, and their 31 room changes):
+**What it costs** (the ten replays' and the cutscenes' work, Flip's wait
+for the blank taken out; a TT at 32MHz with TOS 3.06, a Falcon at 16MHz
+on VGA with TOS 4.04, 4MB, no TT-RAM):
 
 | | TT | Falcon on VGA |
 |---|---|---|
-| As released (r40) | 9.87 | 19.59 |
-| STDL v1.42.2 | 10.06 | 19.96 |
-| The end of the round | 8.01 | 15.72 |
-| A room change, on average | 266ms to 96 | 541ms to 192 |
+| Play, ms a frame, `FBACK030.TOS` at v0.5.6-atarist.41 | 6.18 | 12.02 |
+| Play, ms a frame, now | 5.88 | 10.79 |
+| Entering a room, on average | 120ms | 185ms |
+| Cutscene frames shown, the player's settings (1,157) | 99.9% | 99.2% |
 
-- **The game logic is the ST's** ("The December 2026 round", above):
-  6.3% of a TT's work.
-- **A kept frame has the box its pixels are in** (`stChunkyBox`), and
-  only that is drawn, marked, and so restored and pushed; the
-  inventory's icon is a kept frame too, where it was decoded at every
-  draw (0.7ms of a Falcon's frame). `stDrawFrame` has the clipping once
-  for characters, pieces and icons. 14% of a Falcon's frame.
-- **Sprites are drawn four pixels at a time** (`drawSprite4`), the
-  68030 taking a long at any address; the experimental build does where
-  both addresses are even, and a byte at a time otherwise.
-- **Rooms are kept, as the ST build keeps them** (`g_roomCache`, both
-  builds'): going back to one takes a Falcon 35ms where it took 300-400.
-  It takes RAM only while 500K stays free (`kSTRoomCacheSpareK`), and
-  gives it back at a level's load.
-- **Room tiles and SGD scenery come out of a table** (`g_nibbles`): the
-  four planes' bytes make one long of eight nibbles, opened into two of
-  pixels. The first version read a table a nibble and a plane, ten
-  reads a byte: its loop was 400 bytes, outgrew the 68030's 256-byte
-  instruction cache, and a Falcon's jungle rooms took 1330ms against
-  940 with upstream's bit at a time. `sgdRows`'s loop is 240 bytes. The
-  RLE decoder is the ST's assembler. A Falcon's first jungle room now
-  takes 490ms.
-- **Correctness:** a build that drew every room of every level (419)
-  with upstream's loops and with these, and every sprite of seven
-  replays, found no pixel different. Every replay on a TT, and three on
-  a Falcon on VGA and on RGB, put up the page and colours of the code
-  before the round at every flip, and the add-on's check agreed at each,
-  the title's 65 included; five cutscenes drew every frame the same on
-  both machines, in 1% less work.
-- **The experimental build** gained most: l1r26 and l3start, cropped,
-  took 51.97 and 62.60ms a frame on a Mega STE and take 37.82 and
-  49.83.
-- **Left:** what v1.42.2 costs a present (0.2ms a frame) was not looked
-  into.
+- **Cutscenes gained most.** As first drawn this way four scenes took 42%
+  less work than `FBACK030.TOS` on a TT and 39% less on a Falcon; the
+  round after that took another 26% off both.
+- **An ST pays 22K of RAM for it and 0.2% of its time** against
+  v0.5.6-atarist.41: 6K for `deep_st.o`, 5K for `systemstub_deep.o`, 5K
+  for STDL's responsive screen, the rest the calls. It was 43K until
+  `STDL_RESPONSIVE_PIXELS`.
+- **A 68030 lives in its instruction cache.** A Falcon runs its code from
+  ST-RAM over a 16-bit bus, 8 cycles for every two words the 256-byte
+  cache has not got. `deepRows` in C was over 400 bytes, so each row of
+  each polygon fetched it all again: 26ms of the 52 a frame took in level
+  4's second part (0x39), and 9 since it is 140 bytes of assembler, most
+  of that now the screen memory's own speed. `tools/cutbench/prof.py` has
+  a column for it. A copy or a fill loop is as fast as the bus lets it be
+  (16 cycles a long moved): only moving less helps.
+- **What is left** in a heavy scene on a Falcon: the push 6ms, the page
+  copies 5.5, `deepRows` 9, and the transforms and the set-up of new
+  polygons, each a millisecond or two of code that runs once a polygon and
+  so is always fetched. In cutscenes with no text the second bank plane is
+  0 everywhere: writing words for longs there would save a Falcon about
+  3ms of 38, a guard at every primitive, and a TT nothing. Not built: the
+  same idea gained 0.9% in `FBACK030.TOS`.
 
-**The display list** (December 2026, `displaylist_030.cpp`; Hatari as
-above, the ten replays, ms of work a frame):
-
-| | TT | Falcon on VGA | Mega STE, experimental, l1r26 / l3start |
-|---|---|---|---|
-| The end of the round | 8.01 | 15.72 | 37.82 / 49.83 |
-| The display list | 6.20 | 12.03 | 31.95 / 41.32 |
-
-- A frame's draws, characters, object pieces, the icon and the glyphs of
-  a text, are written down as they are asked for (`ST_drawFrame`,
-  `ST_listGlyph`) and compared with the last frame's, four longs an
-  entry. The blocks of the ones without a twin, old and new, are put
-  back from the room; what overlaps those is drawn again with them; the
-  rest of the front layer stays as it is, and only those blocks are
-  pushed. Upstream draws every sprite again every frame, and this build
-  restored and pushed under all of them.
-- **Level 4's start gained most** (21.60ms to 8.84 on a Falcon), and not
-  from the list alone: the screen shakes there, which made every frame a
-  full refresh, though no Atari stub moves the picture for a shake.
-- The whole frame is drawn where the list cannot be trusted: a new room,
-  anything but the game loop having had the screen, a bank's bytes
-  replaced in mid-frame (`ST_listFlush`), more than 160 draws.
-- `ab=16` turns it off, as it does the ST build's: a reference for the
-  pictures, not for the time, as every frame is then drawn and pushed
-  whole (l1r26 on a Falcon 43.4ms against 10.7). BSS is 10K more.
-- **Correctness:** every page and its colours as before the list, at
-  every flip: ten replays on a TT, three on a Falcon on VGA and on RGB,
-  four on a TT with 2MB of ST-RAM and 4MB of TT-RAM, the title's 65
-  flips on a TT and a Falcon, and every frame of four cutscenes on both.
-  Broken on purpose: without the search for what overlaps, 3 of l1r26's
-  638 frames were wrong, and with one old entry's blocks forgotten, 402.
+**Correctness** was shown against `FBACK030.TOS`, which drew the Amiga's
+pixels: twenty replays' pictures, 20,260 frames, pixel for pixel in RGB,
+on a TT and on a Falcon on VGA and RGB. Cutscenes are the ST's pixels in
+the Amiga's colours: the two draw a polygon's edges a little differently,
+as they always had. The references `refh` and `cref` for a TT and a
+Falcon were made from that build.
 
 **Testing it:**
-- Run Hatari's TT with `--mmu off`. With the MMU and the data cache
-  both emulated, the emulator falls to half real time once the game
-  runs (52.8s of host time against 26.5s), which looks like the game in
-  slow motion. The MMU core's timing also looks no truer: the start-up
-  speed loop reads 506MHz with it and 102MHz without.
-- **TT-RAM needs `--addr24 off` too**: without it, TOS 3.06 with
-  `--ttram` never starts the program. The runners take it through
-  `LATE`, which `run.sh` puts after its own options:
-  `LATE="--memsize 2 --ttram 4 --addr24 off"` is Neil's TT, 2MB of
-  ST-RAM and 4MB of TT-RAM.
-  - The binary loads into alt-RAM and allocates from it (header flags
-    7), so only the pages and the sound ring are in ST-RAM. The game
-    counts both RAMs (2048K and 4096K) and takes the 4MB extras.
-  - Run that way (November 2026), every replay, the title and eight
-    cutscenes drew what the 4MB ST-RAM TT drew, frame for frame, and
-    `FLASHBAK.TOS` handed over as it does there.
-  - Play took 21.37ms a frame against 23.84, and cutscene work was 22%
-    less (25,160ms against 32,195). The largest free block at a level's
-    load was 1,731K against 1,304K.
-- `tmp/tos/` has TOS 3.06 for the TT (`TOS 3.06 - UK.rom`, which
-  every TT run above used) and TOS 4.04 for the Falcon; its EmuTOS
-  image is the ST one, which Hatari will not run as a TT or Falcon.
-  `tools/bench/` boots TOS 2.06 on an ST: a TT or Falcon run needs its
-  TOS, `MACHINE=tt` or `falcon`, and the 030 binary.
-- **Pictures in play:** with `replay_hash=true` a replay writes the
-  page each frame put up, hashed with the colours as the registers got
-  them, into `SHASH.BIN` (a pair of longs a frame), beside the layer's
-  `FHASH.BIN`. The layer's hash cannot see a box the push left out, nor
-  a page a frame behind. With it the stub also turns on the add-on's
-  check (`STDL_SDL2_HINT_CHECK`): a chunky model of the one screen the
-  engine pushes to, compared, converted, with every page before it goes
-  up, and the stub logs what it found ("SCREEN check" in `RS.LOG` at
-  exit, cutscenes and menus included).
-  - `tmp/tt/r030.sh TAG tt|fv|fr PROG SCENARIO...` runs the replays (a
-    Falcon on VGA or on RGB with a PAL desktop, through its NVRAM in a
-    `HOME` of its own), and `tmp/tt/shcmp.py TAG REF MACH SCENARIO...`
-    compares two runs frame by frame. They run at most six emulators at
-    once (`MAXH`), every script's counted: dozens side by side made
-    Neil's Mac unusable, and emulated time does not move with the
-    host's load, so queueing costs only the wait.
-  - The runners pass `--confirm-quit false`. A `HOME` of its own gives
-    Hatari its defaults, which confirm a quit, so every finished
-    emulator waited on that dialog and kept its slot: two batches of 24
-    slots spent five hours on the six the finished ones left them
-    (November 2026).
-  - Tested by breaking it: every page's owed boxes dropped after each
-    conversion left 560 of l1r26's 638 frames unlike the reference, and
-    the screen check flagged the same 560 flips; the copy from the page
-    last shown left out, 586 of l1r26's frames and 62 of the title's 65
-    flips.
-  - `SDL_VIDEODRIVER=dummy` runs Hatari with no window: replays end and
-    hash as they do with one, and no window can take a key typed on the
-    desktop. One windowed hash run of the credits on a TT ended a third
-    of the way through, normally, its pictures right to there, most
-    likely a key typed on the desktop reaching it; run again, all 4,686
-    frames matched.
-- **Cutscene pictures:** with `replay_hash=true` the 030 build hashes
-  the screen memory after each frame into `CUTHASH.BIN`, and the
-  colours into `CUTPAL.BIN`. `tmp/tt/c030.sh` runs scenes as `r030.sh`
-  runs replays, and `tmp/tt/cutsum.py MACH TAG...` tabulates their work
-  and frames shown.
-  - The reference for a change is the same binary with the change
-    switched off (`ab=0x400000` for the tracking), or the binary before
-    it, as the stub has no planar page to compare.
-  - The scripts are `tmp/tt/cut030.sh`, and `tmp/tt/skip/cmp030.py`,
-    which compares two runs.
-  - A Falcon's credits with hashing take longer than `run.sh`'s two
-    minutes of `waitfile`: chain several.
-  - Tested by breaking it: one row left out of the push, or the
-    band's out-of-band versions never moved, and frames in every scene tried
-    differed; a glyph that did not touch its page, and voyage's text
-    frame differed.
-- Hatari's 68030 timing is approximate, and every figure above is
-  Hatari's. The game has played well on Neil's TT (November 2026), but
-  no `RS.LOG` from it has been set against Hatari's figures yet. Neil
-  has no Falcon, so a Falcon's figures stay Hatari's.
-
-**Not done, or not known yet:**
-- The Falcon's heaviest cutscenes still drop frames: level 4's second
-  part (0x39) shows 66% of them, voyage 86%. There everything moves,
-  so the box is the band, and upstream's chunky polygons are the rest
-  of the frame.
-- The music's pace on the machines. STDL measures the VBL rate after
-  the mode set and holds the voices' tick, the music and the effects to
-  50 a second by it (v1.19.0): Hatari gives 60 on a TT and a Falcon on
-  VGA, and RGB at the desktop's PAL or NTSC. What Neil's TT measured
-  for TT Low is to be read from its `RS.LOG`.
-- Left out with the planar picture: `palette_custom`, and the screen
-  modes and refresh rate (Options offers neither). The splash is the same picture,
-  decoded to chunky pixels and shown through the stub. The `log_fps` and
-  replay lines carry only the room and bank counters.
+- `MACHINE=tt` and `MACHINE=falcon` go to `tools/bench/verify.sh` and
+  `tools/cutbench/verify.sh`, and `falconrgb` to the runners.
+  `tools/bench/machine.sh` has what each is in Hatari. A frame's hash there
+  has the bank planes in it, and in play the 64 registers; `CUTPAL.BIN`
+  has a cutscene's.
+- After every flip the page put up is compared with the layer, with
+  `replay_hash=true`, as on an ST ("REPLAY screen", "CUTSCREEN").
+- **Run Hatari's TT with `--mmu off`.** With the MMU and the data cache
+  both emulated the emulator falls to half real time, which looks like
+  the game in slow motion.
+- **TT-RAM needs `--addr24 off` too**, or TOS 3.06 never starts the
+  program: `MEM=2+4` is Neil's TT, 2MB of ST-RAM and 4MB of TT-RAM. The
+  program loads into TT-RAM and allocates from it, and only the pages and
+  the sound ring are in ST-RAM.
+- `tmp/tos/` has TOS 3.06 for the TT and TOS 4.04 for the Falcon; the
+  EmuTOS image there is the ST one, which Hatari will not run as either.
+- `tools/bench/title.sh TAG MACHINE` goes from a cold start through the
+  splash, the title and its menus into level 1 with a picture of each: the
+  replays and the cutscene bench never show the title.
+- **Hatari's 68030 timing is approximate.** A real TT takes 2.3 times as
+  long as Hatari's over the same code (STDL's CPUCHK), and 3 to 4 times
+  over copies into ST-RAM. By that a frame of play is about 14ms on Neil's
+  TT, inside the 33ms step.
 
 **Considered and set aside:**
-- A TT Low driver in STDL, a chunky surface it converts to 8 planes:
-  STDL stays planar. It got responsive screens instead (v1.20.0), 8
-  interleaved planes on a TT or a Falcon, which this build now draws
-  into with its own conversion.
-- Widening the port's planar path to 8 planes: every kernel hard-codes
-  4 planes and the 128-byte stride, and a 68030 needs none of what that
-  path was built for.
-- Writing fewer of the screen's planes in cutscene pushes (November
-  2026). A scene's colours, 0xC0-0xDF with text in 0xEF, leave planes 6
-  and 7 the same on every pixel after the XOR, and plane 5 too where
-  there is no text, so a push could write six planes or five of the
-  eight, with a guard at every primitive, glyph and fill falling back to
-  more when a colour broke that. The pictures matched frame for frame,
-  but in one binary it took only 0.9% off a Falcon's cutscene work and
-  1.8% off a TT's (the intro's push 3% and 13%): the push is not bound
-  by its writes to ST-RAM. The guards and the layout cost more than
-  that, and the binary came out 2% slower than without it.
-- The engine built with `ATARIST` off, with STDL only for input and
-  sound: it would have lost the menus, the port's sound, record and
-  replay, and the pacing.
+- The layers in 8 planes: every kernel hard-codes 4 planes and a 128-byte
+  stride, and the banks need two.
+- One bank a group in place of one a pixel: a character in front of
+  scenery shares its groups with it.
+- Upstream's chunky drawing in the ST build, through the add-on's
+  conversion: it is what `FBACK030.TOS` was.

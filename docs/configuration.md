@@ -9,6 +9,10 @@ with `#` or `;` are ignored, and the file is optional.
 The `RS.CFG` that ships with the build includes every option,
 with defaults named, so switching one is a matter of deleting a `#`.
 
+A TT and a Falcon show the whole picture in the Amiga's own colours and
+always mix their sound at the higher rate, so `screen`, `refresh_rate`,
+`palette_custom`, `palette_hue` and `sound_quality` do nothing there.
+
 | Option                     | ST-specific | Effect                                                                                                                                                                                                                                       |
 | -------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `skip_intro`               | ✓           | Go straight to the title screen, skipping the intro sequence                                                                                                                                                                                 |

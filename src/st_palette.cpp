@@ -2,9 +2,7 @@
  * REminiscence - Flashback interpreter
  * Atari ST port Copyright (C) 2026 Neil Rackett
  *
- * The ST's 16 colours from the engine's 256 (st_palette.h): moved
- * here from the ST build's screen (systemstub_stdl.cpp) as it was, so
- * that the experimental build can have the same colours.
+ * The ST's 16 colours from the engine's 256 (st_palette.h).
  */
 
 extern "C" {
@@ -19,12 +17,6 @@ extern "C" {
 #include "deep_st.h"
 
 STPalette *g_stpal;
-
-// The experimental build on a TT or a Falcon shows the 256 colours
-// themselves, so the game's calls feeding the 16 have nothing to feed
-static inline bool noColours() {
-	return false;
-}
 
 void STPalette::resetColours() {
 	memset(_pal, 0, sizeof(_pal));
@@ -88,9 +80,6 @@ struct RemapSnapshot {
 static RemapSnapshot g_gameRemap;
 
 void ST_setCutscenePalMode(bool enable) {
-	if (noColours()) {
-		return;
-	}
 	if (g_cutscenePal == enable) {
 		return;
 	}
@@ -604,9 +593,6 @@ void ST_cutscenePalPart(int part) {
 }
 
 void ST_cutscenePalCollect(const uint16_t *packed) {
-	if (noColours()) {
-		return;
-	}
 	if (g_deep) {
 		return;                        // no colours to share out
 	}
@@ -687,9 +673,6 @@ static void rowNearest(const uint8_t (*dm)[kCutEntries], const bool *liveE, int 
 }
 
 void ST_cutscenePalLock(int part) {
-	if (noColours()) {
-		return;
-	}
 	if (part >= kCutParts) {
 		part = kCutParts - 1;
 	}
@@ -830,9 +813,6 @@ void ST_cutscenePalLock(int part) {
 }
 
 void ST_cutscenePalUnlock() {
-	if (noColours()) {
-		return;
-	}
 	if (g_deep) {
 		return;
 	}
@@ -1179,9 +1159,6 @@ void ST_setCustomPalette(const Color *cols, const uint8_t *map32) {
 }
 
 void ST_setAmigaColourMap(const uint8_t *map256) {
-	if (noColours()) {
-		return;
-	}
 	if (g_deep) {
 		ST_deepSlots(map256);
 	}
@@ -1214,9 +1191,6 @@ void ST_getAmigaColours(Color *cols, uint8_t *slots, bool *have) {
 }
 
 void ST_setColourWeights(const uint16_t *w) {
-	if (noColours()) {
-		return;
-	}
 	// Turning weights on or off (play against the title) rebuilds; new
 	// weights alone do not, they steer the next rebuild the colours
 	// call for. A room that loads a slot with another palette number,

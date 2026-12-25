@@ -6,6 +6,9 @@
 # default is named at the end of each description.
 
 # --- picture ------------------------------------------------------
+#
+# A TT and a Falcon show the whole picture in the Amiga's own colours,
+# and nothing in this part changes it.
 
 # How the game's 224 lines meet the ST's 200-line screen. One of:
 #   fit   two lines cropped at each end and one row in eleven dropped
@@ -88,7 +91,7 @@
 # clearer, but costs more of the machine: with the modules playing,
 # cutscenes on an STE take about 40% longer, and a Mega STE drops more
 # of their frames. Options on the title menu switches it for the
-# current run. (default: normal)
+# current run. A TT and a Falcon always use high. (default: normal)
 #sound_quality=high
 
 # Use the .PRF music files rather than the .STM ones. (default: false)

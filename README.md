@@ -23,19 +23,19 @@ So, just three decades after the original was released...
 - 3.5MB of hard disk space.
 - Sound effects are original Amiga samples on STE, YM versions on regular ST.
 - Music is original ProTracker MODs on STE, YM versions on regular ST.
-- TT & Falcon now get more colours and high quality sound by default
-  (played on a real TT; the Falcon so far only in an emulator).
+- A TT or a Falcon shows the Amiga's own colours, all of the picture, and
+  has high quality sound (the Falcon so far only tried in an emulator).
 
 ## Installing
 
-1. Copy `FLASHBAK.TOS` and `RS.CFG` to your ST's hard disk, plus `FBACK030.TOS` if you have a TT or Falcon.
+1. Copy `FLASHBAK.TOS` and `RS.CFG` to your Atari's hard disk.
 2. Extract the data files from your Amiga installation disks using the [RExtract online tool](https://labs.neilrackett.com/atarist-reminiscence/).
 3. Copy the `DATA`, `MUSIC` and `UNPACKED` folders into the same folder as `FLASHBAK.TOS`.
 4. Run `FLASHBAK.TOS`.
 
-On a TT or a Falcon, `FLASHBAK.TOS` starts `FBACK030.TOS` for you when
-it is in the same folder, and it shows the game in the Amiga's own
-colours.
+The same `FLASHBAK.TOS` runs on every machine. If you have an older
+version's `FBACK030.TOS`, which a TT and a Falcon used to need, you can
+delete it.
 
 If you would prefer to extract the data manually, see
 [Extracting the files manually](docs/extracting-files.md).
@@ -191,11 +191,9 @@ installed:
 ```
 git submodule update --init
 stcmd make
-stcmd make 030
 ```
 
-The first produces `dist/FLASHBAK.TOS`, the second the TT and Falcon
-version, `dist/FBACK030.TOS`.
+It produces `dist/FLASHBAK.TOS`, for every machine.
 
 The desktop SDL2 build is still available via `make -f Makefile.sdl`.
 

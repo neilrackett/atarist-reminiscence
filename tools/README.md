@@ -319,6 +319,10 @@ CFG="ab=24;replay_hash=true" tools/bench/replay.sh refh st SCENARIO...
 and the same for `tt` and `falcon`, whose pictures have more colours and
 a reference each.
 
+**The title and its menus.** `tools/bench/title.sh TAG MACHINE` starts the
+game cold and takes a picture of the splash, the title opening and up,
+Options, Start's list and level 1, which no replay shows.
+
 **Where the time goes.**
 
 ```
