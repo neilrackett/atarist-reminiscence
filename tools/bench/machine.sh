@@ -9,6 +9,9 @@
 # MEM is Hatari's --memsize: 4 (the default), or 2560 for a 2.5MB
 # machine. On a TT 2+4 is 2MB of ST-RAM and 4MB of TT-RAM.
 #
+# It leaves B_TEXT, where TOS puts the program's code, for a profile's
+# symbols.
+#
 # bench_start NAME DIR DONE [SCRIPT] boots DIR/FLASHBAK.TOS in the
 # background and ends it once DONE is in DIR/RS.LOG. SCRIPT, run.sh
 # commands, replaces the wait for DONE where a run needs more. At most
@@ -33,9 +36,11 @@ bench_machine() {
 	case $1 in
 	st|ste|megaste)
 		B_TOS="tmp/tos/TOS 2.06 - UK - Original.IMG"
+		B_TEXT=0x149f2
 		B_EXTRA="$B_EXTRA --memsize $mem" ;;
 	tt)
 		B_TOS="tmp/tos/TOS 3.06 - UK.rom"
+		B_TEXT=TEXT
 		B_HOME=1
 		B_EXTRA="$B_EXTRA --data-cache on --mmu off --fpu 68882"
 		case $mem in
@@ -45,6 +50,7 @@ bench_machine() {
 	falcon|falconrgb)
 		B_MACHINE=falcon
 		B_TOS="tmp/tos/TOS 4.04 - UK.img"
+		B_TEXT=0x1efe4
 		B_HOME=1
 		B_EXTRA="$B_EXTRA --data-cache on --fpu none --memsize $mem --monitor $([ "$1" = falcon ] && echo vga || echo rgb)" ;;
 	*)

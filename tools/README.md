@@ -259,12 +259,15 @@ tools/bench/replay.sh TAG MACHINE SCENARIO...
 ```
 
 This plays each scenario in Hatari (cycle-exact, one emulator per
-scenario, side by side) with `replay=1`. The game runs with no pacing,
+scenario, six at most side by side, whoever started the others) with
+`replay=1`. `MACHINE` is `st`, `ste`, `megaste`, `tt`, `falcon` (on VGA)
+or `falconrgb` (on RGB with a PAL desktop): `machine.sh` has what each
+is in Hatari, and every script here and in `cutbench/` takes them. The game runs with no pacing,
 logs what every 64 frames cost and what the sprite caches did, and ends
 with `REPLAY done: ... ms/frame, steady ..., worst ..., hash ... match`.
 `match` means the game ended in exactly the state the recording did, so
 the logic ran the same. `PROG=` picks another binary, `MEM=2560` a 2.5MB
-machine, and `CFG=` adds `RS.CFG` lines, for example `ab=16` to switch
+machine, `MEM=2+4` a TT with 2MB of ST-RAM and 4MB of TT-RAM, and `CFG=` adds `RS.CFG` lines, for example `ab=16` to switch
 one optimisation off (the `kAb*` bits in `src/intern.h`) or
 `replay_hash=true` to hash every frame's picture.
 
@@ -313,6 +316,20 @@ Make it again whenever a scenario is added or recorded again:
 CFG="ab=24;replay_hash=true" tools/bench/replay.sh refh st SCENARIO...
 ```
 
+and the same for `tt` and `falcon`, whose pictures have more colours and
+a reference each.
+
+**Where the time goes.**
+
+```
+tools/bench/prof.sh OUT MACHINE SCENARIO       # a Hatari profile of a replay
+tools/cutbench/prof.py OUT                     # its functions, longest first
+```
+
+`OUT` also lists each instruction run, with its cycles and, on a TT or a
+Falcon, its instruction cache misses: a loop that misses on every pass
+does not fit the 68030's 256 bytes.
+
 **Saves in busy rooms.** `tools/bench/teleport-save.py SRC.SAV LEVEL ROOM
 X Y OUT_DIR` copies a save made at a level's start with Conrad moved to
 another room, named `RS<level>_<room>.SAV`, so a room full of enemies is
@@ -355,7 +372,8 @@ tools/cutbench/prof.sh OUT MACHINE SCENE       # a Hatari profile; prof.py OUT r
   scene and the credits with `replay_hash=true`. Every drawn frame's
   pixels go into `CUTHASH.BIN` and the colours it was shown in into
   `CUTPAL.BIN`, and it compares both with run `REF`, by default `cref`.
-  A change has to match every frame. `cref`'s pixels are r30's own:
+  A change has to match every frame. On a TT and a Falcon `cref` is the
+  one build's as it first stood; on an ST its pixels are r30's own:
   r30 built with nothing added but `cutscene=` and this hash. Its
   colours are those of the first harness build's old-palette run
   (`ab=0x20000`). A run with no `REF` yet becomes one.
