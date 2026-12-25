@@ -21,20 +21,12 @@ set -u
 TAG=$1; M=$2; shift 2
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO"
-PROG=${PROG:-dist/FLASHBAK.TOS}
 RUNS=tmp/cutbench/runs
-mkdir -p "$RUNS"
 . tools/bench/machine.sh
 bench_machine "$M" "${MEM:-4}"
 for S in "$@"; do
 	D="$RUNS/${TAG}_${M}_$S"
-	rm -rf "$D"; mkdir -p "$D"
-	cp -R dist/DATA "$D"/
-	[ -d dist/MUSIC ] && cp -R dist/MUSIC "$D"/
-	[ -d dist/UNPACKED ] && cp -R dist/UNPACKED "$D"/
-	cp "$PROG" "$D"/FLASHBAK.TOS
-	printf 'skip_intro=true\nlogging=true\ncutscene=%s\n' "$S" > "$D"/RS.CFG
-	[ -n "${CFG:-}" ] && echo "$CFG" | tr ';' '\n' >> "$D"/RS.CFG
+	bench_dir "$D" "cutscene=$S"
 	bench_start "cb_${TAG}_${M}_$S" "$D" bench.done
 done
 wait

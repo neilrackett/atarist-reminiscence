@@ -4,9 +4,8 @@
 # Plays SCENARIO as replay.sh does, at real speed, with the profiler on
 # from its level's load to its end, and saves the profile to OUT, as
 # tools/cutbench/prof.sh does for a scene; tools/cutbench/prof.py OUT
-# reads it. Symbols come from
-# build/flashbak.elf, so it profiles dist/FLASHBAK.TOS, the binary built
-# with them: build first. The machines are machine.sh's.
+# reads it. It profiles dist/FLASHBAK.TOS, with the symbols built with
+# it: build first. The machines are machine.sh's.
 #
 #   CFG   extra RS.CFG lines, ;-separated
 #   MEM   Hatari --memsize, as replay.sh takes it
@@ -17,17 +16,8 @@ cd "$REPO"
 . tools/bench/machine.sh
 bench_machine "$M" "${MEM:-4}"
 D=tmp/bench/runs/prof_${M}_$S
-rm -rf "$D"; mkdir -p "$D"
-python3 tools/cutbench/syms.py build/flashbak.elf "$PWD/$D/SYM.txt"
-cp -R dist/DATA dist/MUSIC "$D"/
-[ -d dist/UNPACKED ] && cp -R dist/UNPACKED "$D"/
+PROG=dist/FLASHBAK.TOS bench_dir "$D" "replay=1;music=false"
 cp tmp/bench/scenarios/"$S"/*.SAV tmp/bench/scenarios/"$S"/REC01.DEM "$D"/
-cp dist/FLASHBAK.TOS "$D"/
-printf 'skip_intro=true\nlogging=true\nreplay=1\nmusic=false\n' > "$D"/RS.CFG
-[ -n "${CFG:-}" ] && echo "$CFG" | tr ';' '\n' >> "$D"/RS.CFG
-echo "profile save $OUT" > "$D"/save.ini
-W="waitfile REPLAY.done $D/RS.LOG"
-FF=off bench_start "prof_${M}_$S" "$D" REPLAY.done \
-	"waitfile REminiscence $D/RS.LOG; fifo hatari-debug symbols $PWD/$D/SYM.txt $B_TEXT $B_TEXT $B_TEXT; fifo hatari-debug b pc = Game__ST_replayDone :once :trace :file $PWD/$D/save.ini; waitfile level.loaded $D/RS.LOG; fifo hatari-debug profile on; $W; $W; $W; sleep 3"
+bench_profile "prof_${M}_$S" "$D" "$OUT" REPLAY.done Game__ST_replayDone level.loaded REPLAY.done
 wait
 grep -h 'REPLAY done' "$D"/RS.LOG

@@ -28,23 +28,14 @@ set -u
 TAG=$1; M=$2; shift 2
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO"
-PROG=${PROG:-dist/FLASHBAK.TOS}
 SCEN=${SCEN:-tmp/bench/scenarios}
-UNP=${UNP:-dist/UNPACKED}
 RUNS=tmp/bench/runs
-mkdir -p "$RUNS"
 . tools/bench/machine.sh
 bench_machine "$M" "${MEM:-4}"
 for S in "$@"; do
 	D="$RUNS/${TAG}_${M}_$S"
-	rm -rf "$D"; mkdir -p "$D"
-	cp -R dist/DATA dist/MUSIC "$D"/
-	[ "$UNP" != none ] && [ -d "$UNP" ] && cp -R "$UNP" "$D"/UNPACKED
-	[ -d dist/PALETTE ] && cp -R dist/PALETTE "$D"/
+	bench_dir "$D" "replay=1;music=false"
 	cp "$SCEN/$S"/*.SAV "$SCEN/$S"/REC01.DEM "$D"/
-	cp "$PROG" "$D"/FLASHBAK.TOS
-	printf 'skip_intro=true\nlogging=true\nreplay=1\nmusic=false\n' > "$D"/RS.CFG
-	[ -n "${CFG:-}" ] && echo "$CFG" | tr ';' '\n' >> "$D"/RS.CFG
 	bench_start "rp_${TAG}_${M}_$S" "$D" REPLAY.done
 done
 wait

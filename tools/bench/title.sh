@@ -18,13 +18,8 @@ bench_machine "$M" "${MEM:-4}"
 NAME=title_${TAG}_$M
 D=tmp/bench/runs/${TAG}_${M}_title
 SHOTS=stdl/tests/hatari/out/shots_$NAME
-rm -rf "$D" "$SHOTS"; mkdir -p "$D"
-cp -R dist/DATA "$D"/
-[ -d dist/MUSIC ] && cp -R dist/MUSIC "$D"/
-[ -d dist/UNPACKED ] && cp -R dist/UNPACKED "$D"/
-cp "${PROG:-dist/FLASHBAK.TOS}" "$D"/FLASHBAK.TOS
-printf 'skip_intro=true\nlogging=true\nmusic=false\n' > "$D"/RS.CFG
-[ -n "${CFG:-}" ] && echo "$CFG" | tr ';' '\n' >> "$D"/RS.CFG
+rm -rf "$SHOTS"
+bench_dir "$D" "music=false"
 # scancodes: 0x50 down, 0x48 up, 0x1C return, 0x01 escape
 KEYS="key 0x50; sleep 1; key 0x50; sleep 1; key 0x1C; sleep 2; shot; key 0x01; sleep 1"
 KEYS="$KEYS; key 0x48; sleep 1; key 0x48; sleep 1; key 0x1C; sleep 1; shot; key 0x1C"

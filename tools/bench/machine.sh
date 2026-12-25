@@ -12,6 +12,20 @@
 # It leaves B_TEXT, where TOS puts the program's code, for a profile's
 # symbols.
 #
+# bench_dir DIR LINES makes DIR a run's own copy of the game, Hatari's C:
+# drive: the data, PROG (default dist/FLASHBAK.TOS), and an RS.CFG of
+# LINES and then CFG's, both ;-separated. UNP is the UNPACKED folder to
+# give it (default dist/UNPACKED), or none.
+#
+# bench_profile NAME DIR OUT DONE BREAK FROM UNTIL is bench_start with
+# Hatari's profiler on from the log line FROM until the program reaches
+# the function BREAK, where the profile is saved to OUT (UNTIL is the log
+# line it writes there). At real speed: under fast-forward a short event
+# is over before the fifo has been read. Symbols come from
+# build/flashbak.elf, and load at the program's first log line, as they
+# take a while. It is saved from a breakpoint because Hatari has
+# instructions to list only once its debugger has stopped the machine.
+#
 # bench_start NAME DIR DONE [SCRIPT] boots DIR/FLASHBAK.TOS in the
 # background and ends it once DONE is in DIR/RS.LOG. SCRIPT, run.sh
 # commands, replaces the wait for DONE where a run needs more. At most
@@ -57,6 +71,25 @@ bench_machine() {
 		echo "machine.sh: no machine $1 (st ste megaste tt falcon falconrgb)" >&2
 		exit 2 ;;
 	esac
+}
+
+bench_dir() {
+	local d=$1 x unp=${UNP:-dist/UNPACKED}
+	rm -rf "$d"; mkdir -p "$d"
+	for x in DATA MUSIC PALETTE; do
+		[ -d dist/$x ] && cp -R dist/$x "$d"/
+	done
+	[ "$unp" != none ] && [ -d "$unp" ] && cp -R "$unp" "$d"/UNPACKED
+	cp "${PROG:-dist/FLASHBAK.TOS}" "$d"/FLASHBAK.TOS
+	echo "skip_intro=true;logging=true;$2;${CFG:-}" | tr ';' '\n' > "$d"/RS.CFG
+}
+
+bench_profile() {
+	local d=$PWD/$2 w="waitfile $7 $2/RS.LOG"
+	python3 tools/cutbench/syms.py build/flashbak.elf "$d/SYM.txt"
+	echo "profile save $3" > "$d/save.ini"
+	FF=off bench_start "$1" "$2" "$4" \
+		"waitfile REminiscence $2/RS.LOG; fifo hatari-debug symbols $d/SYM.txt $B_TEXT $B_TEXT $B_TEXT; fifo hatari-debug b pc = $5 :once :trace :file $d/save.ini; waitfile $6 $2/RS.LOG; fifo hatari-debug profile on; $w; $w; $w; sleep 3"
 }
 
 bench_emulators() {
