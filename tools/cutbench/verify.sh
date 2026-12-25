@@ -2,7 +2,7 @@
 # verify.sh TAG [REF] - do the cutscenes draw exactly what REF drew?
 #
 # Plays the scene set (SCENES, default the intro, every level opening,
-# a mid-level scene and the credits) on a plain ST with every frame
+# a mid-level scene and the credits) on MACHINE with every frame
 # drawn and no music, hashing each drawn frame into CUTHASH.BIN
 # (replay_hash=true, see Cutscene::stStatsEnd), and compares the hashes
 # with run REF's (default cref), and the colours each was shown in
@@ -12,6 +12,8 @@
 # screen, so after every push the run compares the screen with its page
 # as well, and its CUTSCREEN lines must say they agreed.
 #
+#   MACHINE Hatari machine (default st; tools/bench/machine.sh), each
+#           with its own reference
 #   PROG    the binary (default dist/FLASHBAK.TOS)
 #   CFG     extra RS.CFG lines, ;-separated, e.g. "ab=0x200"
 #   SCENES  scene ids to play
@@ -20,15 +22,16 @@ TAG=$1; REF=${2:-cref}
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO"
 SCENES=${SCENES:-"0x40 0x0D 0x00 0x2F 0x34 0x39 0x35 0x41 0x3D"}
+M=${MACHINE:-st}
 EXTRA_CFG=${CFG:-}
 CFG="frame_skip=false;music=false;replay_hash=true${EXTRA_CFG:+;$EXTRA_CFG}" \
-	tools/cutbench/run.sh "$TAG" st $SCENES >/dev/null
-python3 - "$TAG" "$REF" $SCENES <<'EOF'
+	tools/cutbench/run.sh "$TAG" "$M" $SCENES >/dev/null
+python3 - "$TAG" "$REF" "$M" $SCENES <<'EOF'
 import os, struct, sys
-tag, ref, scenes = sys.argv[1], sys.argv[2], sys.argv[3:]
+tag, ref, mach, scenes = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 runs = 'tmp/cutbench/runs'
 def load(t, s, name='CUTHASH.BIN'):
-    p = os.path.join(runs, '%s_st_%s' % (t, s), name)
+    p = os.path.join(runs, '%s_%s_%s' % (t, mach, s), name)
     if not os.path.exists(p):
         return None
     d = open(p, 'rb').read()
@@ -40,7 +43,7 @@ def load(t, s, name='CUTHASH.BIN'):
         i += 8 + 4 * n
     return parts
 def screen(t, s):
-    p = os.path.join(runs, '%s_st_%s' % (t, s), 'RS.LOG')
+    p = os.path.join(runs, '%s_%s_%s' % (t, mach, s), 'RS.LOG')
     if not os.path.exists(p):
         return ['no RS.LOG']
     lines = [l.split('CUTSCREEN ', 1)[1].strip() for l in open(p, errors='replace') if 'CUTSCREEN ' in l]

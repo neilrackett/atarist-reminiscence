@@ -8,35 +8,6 @@
 #include "graphics.h"
 #include "util.h"
 #include "video_st.h"
-#ifdef ATARIST_030
-#include "pagetrack.h"
-
-// A polygon's span filled here rather than through memset: a polygon is
-// a call a row, 560 a frame in level 1's opening, and where the
-// library's memset fell in the 68030's instruction cache against
-// fillArea's loop moved a Falcon's frame 1.8ms from one build to the
-// next, as the screen code's size moved the library
-static inline void fillSpan030(uint8_t *p, uint8_t c, int n) {
-	if (n >= 8) {
-		while (((unsigned long)p & 3) != 0) {
-			*p++ = c;
-			--n;
-		}
-		uint32_t v = c;
-		v |= v << 8;
-		v |= v << 16;
-		uint32_t *q = (uint32_t *)p;
-		for (int k = n >> 2; --k >= 0; ) {
-			*q++ = v;
-		}
-		p = (uint8_t *)q;
-		n &= 3;
-	}
-	while (--n >= 0) {
-		*p++ = c;
-	}
-}
-#endif
 
 void Graphics::setLayer(uint8_t *layer, int pitch) {
 	_layer = layer;
@@ -54,34 +25,17 @@ void Graphics::setClippingRect(int16_t rx, int16_t ry, int16_t rw, int16_t rh) {
 void Graphics::drawPoint(uint8_t color, const Point *pt) {
 	debug(DBG_VIDEO, "Graphics::drawPoint() col=0x%X x=%d, y=%d", color, pt->x, pt->y);
 	if (pt->x >= 0 && pt->x < _crw && pt->y >= 0 && pt->y < _crh) {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		ST_drawPoint(_layer, pt->x + _crx, pt->y + _cry, color);
 #else
-#ifdef ATARIST_030
-		pageTouchLater(_layer, pt->x + _crx, pt->x + _crx + 1, pt->y + _cry, pt->y + _cry + 1);
-#endif
 		*(_layer + (pt->y + _cry) * _layerPitch + pt->x + _crx) = color;
 #endif
 	}
 }
 
-#ifdef ATARIST_030
-// drawLine's points: the line touches its box once (pagetrack.h). A
-// touch a point, as drawPoint makes, put a TT's level 1 opening (0x00)
-// at 85ms a frame against 60 before the tracking, and 55 without it.
-void Graphics::plotPoint(uint8_t color, const Point *pt) {
-	if (pt->x >= 0 && pt->x < _crw && pt->y >= 0 && pt->y < _crh) {
-		*(_layer + (pt->y + _cry) * _layerPitch + pt->x + _crx) = color;
-	}
-}
-#endif
 
 void Graphics::drawLine(uint8_t color, const Point *pt1, const Point *pt2) {
 	debug(DBG_VIDEO, "Graphics::drawLine()");
-#ifdef ATARIST_030
-	pageTouchLater(_layer, _crx + MIN(pt1->x, pt2->x), _crx + MAX(pt1->x, pt2->x) + 1,
-		_cry + MIN(pt1->y, pt2->y), _cry + MAX(pt1->y, pt2->y) + 1);
-#endif
 	int16_t dxincr1 = 1;
 	int16_t dyincr1 = 1;
 	int16_t dx = pt2->x - pt1->x;
@@ -150,7 +104,7 @@ void Graphics::addEllipseRadius(int16_t y, int16_t x1, int16_t x2) {
 	}
 }
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 // drawEllipse's rows for a centre at (0, 0) and no clip, as xl, xr
 // pairs from row -ry down: the same steps, so the same spans wherever
 // it is drawn (only the clip, applied after, depends on where), which
@@ -274,12 +228,6 @@ void Graphics::drawEllipse(uint8_t color, bool hasAlpha, const Point *pt, int16_
 	}
 	if (y < _crh) {
 		if (pt->y + ry >= 0) {
-#ifdef ATARIST_030
-			// its box, clipped as its rows are: one past the clip rect
-			// (addEllipseRadius), with a pixel's margin (pagetrack.h)
-			pageTouchLater(_layer, _crx + MAX(pt->x - rx - 1, 0), _crx + MIN(pt->x + rx + 1, _crw - 1) + 1,
-				_cry + y, _cry + MIN(pt->y + ry, (int)_crh) + 1);
-#endif
 			_areaPoints[0] = y;
 			int32_t dy = 0;
 			int32_t rxsq  = rx * rx;
@@ -380,7 +328,7 @@ void Graphics::drawEllipse(uint8_t color, bool hasAlpha, const Point *pt, int16_
 void Graphics::fillArea(uint8_t color, bool hasAlpha) {
 	debug(DBG_VIDEO, "Graphics::fillArea()");
 	int16_t *pts = _areaPoints;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	int16_t x1 = pts[1];
 	if (x1 >= 0) {
 		const bool orMode = (hasAlpha && color > 0xC7);
@@ -410,11 +358,7 @@ void Graphics::fillArea(uint8_t color, bool hasAlpha) {
 				const int16_t x2 = MIN<int16_t>(_crw - 1, *pts++);
 				if (x1 <= x2) {
 					const int len = x2 - x1 + 1;
-#ifdef ATARIST_030
-					fillSpan030(dst + x1, color, len);
-#else
 					memset(dst + x1, color, len);
-#endif
 				}
 				dst += _layerPitch;
 				x1 = *pts++;
@@ -533,7 +477,7 @@ static void drawPolygonHelper2(int32_t &x, int16_t &y, int32_t &step, int16_t *&
 
 void Graphics::drawPolygon(uint8_t color, bool hasAlpha, const Point *pts, uint8_t numPts) {
 	debug(DBG_VIDEO, "Graphics::drawPolygon()");
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// alpha/shadow polygons keep the reference converter; everything
 	// else takes the port's fast rasteriser (video_st.cpp)
 	if (!(hasAlpha && color > 0xC7)
@@ -583,12 +527,6 @@ void Graphics::drawPolygonRef(uint8_t color, bool hasAlpha, const Point *pts, ui
 	if (xmax < 0 || xmin >= _crw || ymax < 0 || ymin >= _crh) {
 		return;
 	}
-#ifdef ATARIST_030
-	// what it fills, from the bounds it has found, clipped as its spans
-	// are and with a pixel's margin for their rounding (pagetrack.h)
-	pageTouchLater(_layer, _crx + MAX<int16_t>(xmin - 1, 0), _crx + MIN<int16_t>(xmax + 1, _crw - 1) + 1,
-		_cry + MAX<int16_t>(ymin, 0), _cry + MIN<int16_t>(ymax, _crh - 1) + 1);
-#endif
 	if (numPts == 2) {
 		drawLine(color, &pts[0], &pts[1]);
 		return;

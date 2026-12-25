@@ -26,7 +26,7 @@
 
 #include "intern.h"
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 
 #include <stdio.h>
 #include "video_st.h"
@@ -97,9 +97,7 @@ void deepPush(uint8_t *dst, int stride, int second, const uint8_t *layer, int g,
 void deepPageRows(uint8_t *dst, const uint8_t *src, int stride, int second, int groups, int rows);
 
 // The screen (systemstub_deep.cpp)
-class SystemStub;
 struct STPalette;
-SystemStub *SystemStub_Deep_create();
 // the map for the colours in force (STPalette::buildRemap)
 void ST_deepRemap(STPalette *p);
 // where a room's palettes put each logical entry among the Amiga's 32
@@ -112,12 +110,6 @@ int ST_deepDiffRow(const uint8_t *layer, int y0);
 void ST_deepScreenTimes(uint32_t *flipMs);
 void ST_deepDumpFrame(FILE *fp);
 
-#else
-// the experimental build has the ST's colours and none of this
-enum { g_deep = 0 };
-struct STPalette;
-static inline void ST_deepRemap(STPalette *) {}
-static inline void ST_deepSlots(const uint8_t *) {}
-#endif // ST_PLANAR
+#endif // ATARIST
 
 #endif // DEEP_ST_H__

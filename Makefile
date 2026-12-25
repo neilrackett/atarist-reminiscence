@@ -93,100 +93,13 @@ $(STDL_LIB): $(STDL_SRCS)
 	$(MAKE) -C $(STDL) libstdl.a
 
 # -e __st_entry: the program starts in entry_atari.cpp, which clears the
-# BSS whatever loaded it, and then runs mintlib's crt0. It is first in
-# SRCS so it sits at the start of the program: on a TT or a Falcon the
-# ST build hands over to FBACK030.TOS keeping only that much of itself.
+# BSS whatever loaded it, and then runs mintlib's crt0.
 $(TARGET): $(OBJS) $(STDL_LIB) | dist
 	$(CXX) $(CXXFLAGS) -Wl,-e,__st_entry -o build/flashbak.elf $(OBJS) $(LIBS)
 	cp build/flashbak.elf $@
 	$(STRIP) $@
 	@# the documented template, but never over a config in use
 	@test -f dist/RS.CFG || cp RS.CFG.template dist/RS.CFG
-
-# The 030 build, FBACK030.TOS: the same game for a TT or a Falcon in
-# 256 colours (make 030). Upstream's chunky layers stand in for the
-# ST's planar ones, so the planar files and the ST stub stay out, and
-# the 030 stub shows them (systemstub_030.cpp) through STDL's SDL2
-# add-on (stdl/addons/sdl2, its archive libstdl-sdl2.a); STDL's
-# keyboard, joystick, sound and clock (systemstub_atari.cpp), RS.CFG and
-# the menus are the ST build's. Its objects build apart, for the 68020
-# and up with no FPU instructions, and link against the 68000
-# libraries: the toolchain's 68020-60 ones assume an FPU, which a stock
-# Falcon and some TTs lack, and their mintlib will not start without
-# one.
-SRCS_030 = $(filter-out systemstub_stdl.cpp st_palette.cpp video_st.cpp spritecache_st.cpp displaylist_st.cpp palette_st.cpp $(SRCS_DEEP),$(SRCS)) \
-	systemstub_030.cpp displaylist_030.cpp
-OBJS_030 = $(SRCS_030:%.cpp=build030/%.o)
-TARGET_030 = dist/FBACK030.TOS
-CXXFLAGS_030 = $(CXXFLAGS) -DATARIST_030 -m68020-60 -msoft-float
-
-# The add-on's headers for the stub alone: its SDL.h is SDL2's, and no
-# other file of the port should find it.
-STDL_SDL2_LIB = $(STDL)/libstdl-sdl2.a
-STDL_SDL2_SRCS = $(wildcard $(STDL)/addons/sdl2/src/*.c) \
-                 $(wildcard $(STDL)/addons/sdl2/src/*.h) \
-                 $(wildcard $(STDL)/addons/sdl2/include/SDL2/*.h)
-build030/systemstub_030.o: CXXFLAGS_030 += -I$(STDL)/addons/sdl2/include/SDL2
-
-$(STDL_SDL2_LIB): $(STDL_SDL2_SRCS) $(STDL_SRCS)
-	$(MAKE) -C $(STDL) libstdl-sdl2.a
-
-030: $(TARGET_030)
-
-$(TARGET_030): $(OBJS_030) $(STDL_SDL2_LIB) $(STDL_LIB) | dist
-	$(CXX) $(CXXFLAGS) -m68000 -Wl,-e,__st_entry -o build030/fback030.elf $(OBJS_030) $(STDL_SDL2_LIB) $(LIBS)
-	cp build030/fback030.elf $@
-	$(STRIP) $@
-	@test -f dist/RS.CFG || cp RS.CFG.template dist/RS.CFG
-
-build030/main_atari.o: build/version.h
-
-build030/%.o: src/%.cpp | build030 build
-	$(CXX) $(CXXFLAGS_030) -c -o $@ $<
-
-build030:
-	mkdir -p $@
-
--include $(OBJS_030:.o=.d)
-
-# Experiments (make experimental): builds to try things with, which
-# `make`, `make 030` and the release workflow never build or publish.
-#
-# FBACKEXP.TOS is the 030 build's game compiled for the 68000 on
-# STDL's experimental 68000 build of the SDL2 add-on (stdl/docs/sdl2.md,
-# "An experimental build for every machine"): one program for every
-# machine. A TT or a Falcon shows what FBACK030.TOS shows, frame for
-# frame; an ST, an STE or a Mega STE shows the chunky picture reduced to
-# 16 colours, about 5 frames a second at 8MHz, to try the 030 build's
-# game where there is no TT or Falcon. ATARIST_030_ST takes the machine
-# check and the hand-over out of __st_entry (entry_atari.cpp), and on an
-# ST makes the 16 colours as the ST build does (st_palette.cpp).
-OBJS_EXP = $(SRCS_030:%.cpp=buildexp/%.o) buildexp/st_palette.o
-TARGET_EXP = dist/FBACKEXP.TOS
-CXXFLAGS_EXP = $(CXXFLAGS) -DATARIST_030 -DATARIST_030_ST -m68000
-STDL_SDL2ST_LIB = $(STDL)/libstdl-sdl2-st.a
-buildexp/systemstub_030.o: CXXFLAGS_EXP += -I$(STDL)/addons/sdl2/include/SDL2
-
-$(STDL_SDL2ST_LIB): $(STDL_SDL2_SRCS) $(STDL_SRCS)
-	$(MAKE) -C $(STDL) libstdl-sdl2-st.a
-
-experimental: $(TARGET_EXP)
-
-$(TARGET_EXP): $(OBJS_EXP) $(STDL_SDL2ST_LIB) $(STDL_LIB) | dist
-	$(CXX) $(CXXFLAGS) -m68000 -Wl,-e,__st_entry -o buildexp/fbackexp.elf $(OBJS_EXP) $(STDL_SDL2ST_LIB) $(LIBS)
-	cp buildexp/fbackexp.elf $@
-	$(STRIP) $@
-	@test -f dist/RS.CFG || cp RS.CFG.template dist/RS.CFG
-
-buildexp/main_atari.o: build/version.h
-
-buildexp/%.o: src/%.cpp | buildexp build
-	$(CXX) $(CXXFLAGS_EXP) -c -o $@ $<
-
-buildexp:
-	mkdir -p $@
-
--include $(OBJS_EXP:.o=.d)
 
 build/version.h: FORCE | build
 	@printf '#define PORT_VERSION "%s"\n#define PORT_RELEASE "%s"\n' '$(PORT_VERSION)' '$(PORT_RELEASE)' > $@.tmp; \
@@ -204,8 +117,8 @@ build dist:
 	mkdir -p $@
 
 clean:
-	rm -rf build build030 buildexp $(TARGET) $(TARGET_030) $(TARGET_EXP)
+	rm -rf build $(TARGET)
 
 -include $(DEPS)
 
-.PHONY: all clean 030 experimental
+.PHONY: all clean

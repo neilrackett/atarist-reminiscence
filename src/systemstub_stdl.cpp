@@ -51,8 +51,6 @@ static inline int fitPhase(int y) {
 // in cutscenes, and where they start in play (see buildFillTable).
 enum { kFillScreensTop = 12, kFillGameTop = 18 };
 
-// the palette (STPalette, st_palette.cpp) is its own, shared with the
-// experimental build
 struct SystemStub_STDL : SystemStub_Atari, STPalette {
 	STDL_Surface *_screen;
 	STDL_Colour _hwShown[16];  // what the registers were last given
@@ -109,26 +107,7 @@ struct SystemStub_STDL : SystemStub_Atari, STPalette {
 
 static SystemStub_STDL *g_stub;
 
-// _MCH's machine, 2 a TT and 3 a Falcon; no jar, an ST. In supervisor
-// mode: low memory is all that asks for it.
-static long machineCookie() {
-	const uint32_t *jar = *(const uint32_t **)0x5A0;
-	if (jar) {
-		for (; jar[0] != 0; jar += 2) {
-			if (jar[0] == 0x5F4D4348) {
-				return (long)(jar[1] >> 16);
-			}
-		}
-	}
-	return 0;
-}
-
 SystemStub *SystemStub_STDL_create() {
-	const long machine = Supexec(machineCookie);
-	if ((machine == 2 || machine == 3) && !(g_options.ab & kAbNoDeep)) {
-		g_deep = g_deepDraw = true;
-		return SystemStub_Deep_create();
-	}
 	g_stub = new SystemStub_STDL();
 	g_stpal = g_stub;
 	return g_stub;

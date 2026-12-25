@@ -12,7 +12,8 @@
 # A copy of the binary is kept as tmp/bench/bin/TAG.TOS for later runs.
 #
 #   REF      the reference tag (default refh)
-#   MACHINE  Hatari machine (default st)
+#   MACHINE  Hatari machine (default st; machine.sh), each with its own
+#            reference
 #   SCENS    scenario names, space-separated (default: every one in SCEN)
 #   SCEN     where the scenarios live (default tmp/bench/scenarios)
 #   MEM, UNP as replay.sh takes them
@@ -21,6 +22,7 @@
 # sprite from its source and redraws whole frames, made again after a
 # scenario is added or re-recorded:
 #   CFG="ab=24;replay_hash=true" tools/bench/replay.sh refh st <scenarios>
+# (and the same for tt and falcon).
 # Exits non-zero when a scenario's pictures or ending differ.
 set -u
 TAG=$1; PREV=${2:-}

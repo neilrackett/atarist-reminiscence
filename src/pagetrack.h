@@ -3,12 +3,11 @@
  * REminiscence - Flashback interpreter
  * Atari port Copyright (C) 2026 Neil Rackett
  *
- * Cutscene page tracking, for both Atari builds: which rows of a page
- * hold the scene (the band), and a box around where each page differs
- * from the background. It knows nothing of how a page is stored; the
- * ST's planar pages (video_st.cpp) and the 030 build's byte-a-pixel
- * ones (pagetrack.cpp) move what it says to move. See ST_pageBandStart
- * in video_st.h.
+ * Cutscene page tracking: which rows of a page hold the scene (the
+ * band), and a box around where each page differs from the background.
+ * It knows nothing of how a page is stored; the copies and clears in
+ * video_st.cpp move what it says to move. See ST_pageBandStart in
+ * video_st.h.
  */
 
 #ifndef PAGETRACK_H__
@@ -130,29 +129,6 @@ static inline __attribute__((always_inline)) void pageTouch(const uint8_t *layer
 	}
 }
 
-#ifdef ATARIST_030
-// The 030 build's drawing touches through this: a box gathered on the
-// side, a few compares a primitive, and given to pageTouch before
-// anything reads the tracking (ST_pageCopyBox, ST_pageClear,
-// ST_pageShowRect, ST_pageBandEnd) or the drawing moves to another
-// layer. A Falcon runs its code from ST-RAM, and pageTouch inlined at
-// every polygon and ellipse cost its level 1 opening (0x00) 7-8ms a
-// frame, more than the smaller restore saved.
-extern const uint8_t *g_touchLayer;
-extern int16_t g_touchX0, g_touchX1, g_touchY0, g_touchY1;
-void pageTouchFlush();
-
-static inline void pageTouchLater(const uint8_t *layer, int x0, int x1, int y0, int y1) {
-	if (layer != g_touchLayer) {
-		pageTouchFlush();
-		g_touchLayer = layer;
-	}
-	if (x0 < g_touchX0) g_touchX0 = (int16_t)x0;
-	if (x1 > g_touchX1) g_touchX1 = (int16_t)x1;
-	if (y0 < g_touchY0) g_touchY0 = (int16_t)y0;
-	if (y1 > g_touchY1) g_touchY1 = (int16_t)y1;
-}
-#endif
 
 // A page copy, src to dst: the box that need go (rows clipped to the
 // band, and possibly empty), or null for the whole page. Neither this

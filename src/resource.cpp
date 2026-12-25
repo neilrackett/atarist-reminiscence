@@ -6,9 +6,6 @@
  */
 
 #include "decode_mac.h"
-#ifdef ATARIST_030
-#include "displaylist_030.h"
-#endif
 #include "file.h"
 #include "fs.h"
 #include "resource.h"
@@ -1804,14 +1801,10 @@ bool Resource::ST_loadUnpacked(int objType) {
 #endif
 
 void Resource::clearBankData() {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// a frame's display list names pieces in the arena by address: what
 	// it has written down is drawn now, while those bytes are still theirs
 	ST_dlFlushNow();
-#elif defined(ATARIST_030)
-	ST_listFlush();
-#endif
-#ifdef ATARIST
 	// every pointer into the arena is about to mean something else, and
 	// the sprite bakes key on such pointers (spritecache_st.cpp)
 	++_stBankEpoch;

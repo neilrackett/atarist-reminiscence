@@ -3874,4 +3874,25 @@ void ST_clearLayer(uint8_t *layer, uint8_t colour8) {
 	}
 }
 
+// h * 33 + each long, not a rotation by five: a row of the layer is 32
+// longs, so five bits a long turned a whole row back to where it started
+// and every row folded in alike - a shape a row too high over a plain
+// background hashed the same.
+static uint32_t hashLongs(uint32_t h, const uint8_t *mem, int longs) {
+	const uint32_t *p = (const uint32_t *)mem;
+	while (--longs >= 0) {
+		h = (h << 5) + h + *p++;
+	}
+	return h;
+}
+
+uint32_t ST_hashLayer(const uint8_t *layer, int y0) {
+	const int rows = kSTLayerH - y0;
+	uint32_t h = hashLongs(0x811C9DC5, layer + y0 * kSTRowBytes, rows * (kSTRowBytes / 4));
+	if (g_deep) {
+		h = hashLongs(h, (const uint8_t *)deepPtr((uint8_t *)layer, 0, y0), rows * (kDeepRowBytes / 4));
+	}
+	return h;
+}
+
 #endif // ATARIST

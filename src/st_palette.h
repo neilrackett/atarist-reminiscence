@@ -4,12 +4,11 @@
  *
  * The ST's 16 colours from the engine's 256 logical ones: the colour
  * quantiser, the map from logical entries to hardware slots, the fade
- * that rides on it, the cutscene lock and the custom palettes. The ST
- * build's screen (systemstub_stdl.cpp) has it, and so does the
- * experimental build's on an ST (systemstub_030.cpp), which hands its
- * map and colours to STDL's SDL2 add-on, so that both show the same
- * colours. st_palette.cpp has the code; video_st.h declares the calls
- * the rest of the game makes on it.
+ * that rides on it, the cutscene lock and the custom palettes. A TT or
+ * a Falcon has colours enough for the engine's own: its screen
+ * (systemstub_deep.cpp) is an STPalette too, whose map says which bank
+ * a colour is in. st_palette.cpp has the code; video_st.h declares the
+ * calls the rest of the game makes on it.
  */
 
 #ifndef ST_PALETTE_H__
@@ -57,8 +56,7 @@ struct STPalette {
 	void fadedColours(STDL_Colour *c);
 };
 
-// the one the game's ST_ palette calls (video_st.h) act on; none in the
-// experimental build on a TT or a Falcon, which shows the 256 colours
+// the one the game's ST_ palette calls (video_st.h) act on
 extern STPalette *g_stpal;
 // _remap has been changed outside st_palette.cpp
 void ST_remapMoved();
@@ -69,12 +67,9 @@ void ST_setCustomPalette(const Color *cols, const uint8_t *map32);
 void ST_getHwColours(Color *cols);
 void ST_getAmigaColours(Color *cols, uint8_t *slots, bool *have);
 
-#ifdef ST_PLANAR
 // a new map moved colours to other slots: what the screen holds was
-// converted with the old one, so the ST build converts its shadow frame
-// again (systemstub_stdl.cpp); the experimental build's add-on does
-// that itself
+// converted with the old one, so the title's shadow frame is converted
+// again (systemstub_stdl.cpp)
 void ST_reconvertScreen();
-#endif
 
 #endif // ST_PALETTE_H__

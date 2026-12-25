@@ -107,9 +107,6 @@ static void initOptions() {
 	g_options.fix_fmopl_e0_reg = false;
 	g_options.skip_intro = false;
 	g_options.crop_screen = false;
-#ifdef ATARIST_030_ST
-	g_options.checkerboard = true;
-#endif
 	// on by default: it shows the whole picture, and since the line
 	// mapping is then one-to-one it is also the fastest of the three
 	// ways of fitting 224 lines on the screen
@@ -194,9 +191,6 @@ static void initOptions() {
 		{ "order_inventory_original", &g_options.order_inventory_original },
 		{ "skip_intro", &g_options.skip_intro },
 		{ "crop_screen", &g_options.crop_screen },
-#ifdef ATARIST_030_ST
-		{ "checkerboard", &g_options.checkerboard },
-#endif
 		{ "overscan", &g_options.overscan },
 		{ "music", &g_options.music },
 		{ "log_fps", &g_options.log_fps },
@@ -237,8 +231,8 @@ static void initOptions() {
 		// cutscene=N plays scene N (hex as 0x34) and quits: the
 		// cutscene benchmark
 		{ "cutscene", &g_options.cutscene, -1, 0xFF },
-		// screen_pages=2|3: the 030 build's display pages, to measure
-		// one against the other
+		// screen_pages=2|3: the display's pages on a TT or a Falcon,
+		// to measure one against the other
 		{ "screen_pages", &g_options.screen_pages, 0, 3 },
 		{ 0, 0, 0, 0 }
 	};
@@ -380,26 +374,12 @@ static void initOptions() {
 			g_options.screen = kScreenFit;
 		}
 	}
-#ifdef ATARIST_030
-	// Always High, whatever RS.CFG says: a TT has time to spare for
-	// twice the mixing, and a Falcon is said to have no 6258Hz at all
-	// (there that rate is the DMA's pause)
-	g_options.sound_quality = kSoundHigh;
-#endif
 }
 
-#ifdef ST_PLANAR
-extern SystemStub *SystemStub_STDL_create();
-#define STUB_CREATE SystemStub_STDL_create
-#define PROGRAM_NAME "FLASHBAK.TOS"
-#else
-extern SystemStub *SystemStub_030_create();
-#define STUB_CREATE SystemStub_030_create
-#define PROGRAM_NAME "FBACK030.TOS"
-#endif
+extern SystemStub *SystemStub_Atari_create();
 
 // The program starts in __st_entry (entry_atari.cpp), which clears the
-// BSS, and on an ST build hands a TT or a Falcon to FBACK030.TOS.
+// BSS.
 #undef main
 int main(int argc, char *argv[]) {
 	// On the TOS console, where it sits through the cursor's pause
@@ -419,7 +399,7 @@ int main(int argc, char *argv[]) {
 		// the machine it is meant to help.
 		printf("Game data not found!\n\n");
 		printf("Please add the Amiga data files to a\n");
-		printf("DATA folder beside " PROGRAM_NAME "\n\n");
+		printf("DATA folder beside FLASHBAK.TOS\n\n");
 		printf("Visit neilrackett.com/atarist\n");
 		printf("for more information.\n\n");
 		printf("Press a key\n");
@@ -428,14 +408,14 @@ int main(int argc, char *argv[]) {
 	}
 	const Language language = detectLanguage(&fs);
 	ScalerParameters scalerParameters = ScalerParameters::defaults();
-	SystemStub *stub = STUB_CREATE();
+	SystemStub *stub = SystemStub_Atari_create();
 	Game *g = new Game(stub, &fs, ".", 0, (ResourceType)version, language, kWidescreenNone, false, 0, 0,
 	                   (uint32_t)g_options.cheats);
-#ifdef ST_PLANAR
 	if (g_deep) {
-		g_options.sound_quality = kSoundHigh;   // as on the 030 build
+		// 12517Hz, whose mixing a 68030 hardly feels. A Falcon is said
+		// to have no 6258Hz at all: that setting is its pause.
+		g_options.sound_quality = kSoundHigh;
 	}
-#endif
 	stub->init(g_caption, g->_vid._w, g->_vid._h, true, kWidescreenNone, false, &scalerParameters, 0);
 	g->run();
 	delete g;

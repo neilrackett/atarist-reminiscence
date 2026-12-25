@@ -23,11 +23,7 @@ STPalette *g_stpal;
 // The experimental build on a TT or a Falcon shows the 256 colours
 // themselves, so the game's calls feeding the 16 have nothing to feed
 static inline bool noColours() {
-#ifdef ATARIST_030_ST
-	return g_stpal == 0;
-#else
 	return false;
-#endif
 }
 
 void STPalette::resetColours() {
@@ -1152,7 +1148,7 @@ void STPalette::applyRemap(const uint8_t *newRemap) {
 	if (memcmp(newRemap, _remap, sizeof(_remap)) != 0) {
 		memcpy(_remap, newRemap, sizeof(_remap));
 		++g_remapGen;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		// stale planar data on screen uses the old mapping:
 		// re-run the conversion from the shadow frame
 		ST_reconvertScreen();

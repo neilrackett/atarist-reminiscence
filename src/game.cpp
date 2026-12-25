@@ -32,20 +32,14 @@ static void setKeymask(PlayerInput &pi, int keymask) {
 	pi.backspace = (keymask & 0x80) != 0;
 }
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 #define GAME_COPYRECT_FRONT() _stub->copyRectPlanar(0, 0, _vid._w, _vid._h, _vid._frontLayer)
 #else
 #define GAME_COPYRECT_FRONT() _stub->copyRect(0, 0, _vid._w, _vid._h, _vid._frontLayer, _vid._w)
 #endif
 
-#ifdef ATARIST_030_ST
-#include "st_palette.h"
-#endif
-#ifdef ATARIST_030
-#include "displaylist_030.h"
-#endif
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 // The sprite decoder the planar bakes call on a miss (ST_sprDraw): a
 // frame is only decoded when it has to be baked, into the bakes'
 // scratch buffer, never per draw.
@@ -90,9 +84,7 @@ static inline void stMarkClipped(Video &vid, int x, int y, int w, int h) {
 		vid.markBlockAsDirty(x, y, x1 - x, y1 - y, vid._layerScale);
 	}
 }
-#endif
 
-#ifdef ATARIST
 // --- record and replay (record=N, replay=N) ------------------------
 //
 // A benchmark that plays. bench=true times an idle Conrad in a warm
@@ -128,7 +120,7 @@ static inline uint32_t rotHash(uint32_t h, uint32_t v) {
 	return ST_rol5(h) ^ v;
 }
 
-// A frame's hash (ST_hashLongs) into its window's, added, not XORed: two
+// A frame's hash (ST_hashLayer) into its window's, added, not XORed: two
 // identical frames XORed in could cancel. Each frame's own is kept as
 // well, and written to FHASH.BIN at the end, so two builds' replays can
 // be compared to the frame; replay_dump=N writes frame N's layer and
@@ -137,15 +129,10 @@ static uint32_t *g_repFrameHash;
 static uint32_t g_repFrameHashCap;
 
 static void ST_replayHashFrame(const uint8_t *layer) {
-#ifdef ST_PLANAR
-	// the four planes, what is seen: the priority plane after them only
-	// steers drawing, and two exact ways of drawing may leave it apart
-	enum { kSeen = kSTPlaneBytes, kDump = kSTLayerSize };
-#else
-	// the chunky layer, whose 0x80 bit is the priority mark
-	enum { kSeen = Video::GAMESCREEN_W * Video::GAMESCREEN_H, kDump = kSeen };
-#endif
-	const uint32_t h = ST_hashLongs(layer, kSeen / 4);
+	uint32_t h = ST_hashLayer(layer, 0);
+	if (g_deep) {
+		h = h * 33 + ST_hwPaletteHash();     // and the colours last put up
+	}
 	g_repCur.hash = ST_rol5(g_repCur.hash) + h;
 	if (g_repFrameHash && g_repFrames < g_repFrameHashCap) {
 		g_repFrameHash[g_repFrames] = h;
@@ -153,23 +140,8 @@ static void ST_replayHashFrame(const uint8_t *layer) {
 	if (g_options.replay_dump != 0 && g_repFrames == (uint32_t)g_options.replay_dump) {
 		FILE *fp = fopen("DMP.BIN", "wb");
 		if (fp) {
-#ifdef ST_PLANAR
 			fwrite((const void *)0xFFFF8240UL, 2, 16, fp);   // the colours on screen
-#endif
-			fwrite(layer, 1, kDump, fp);
-#ifdef ATARIST_030_ST
-			// on an ST the map and the 16 colours for the add-on, to set
-			// beside the ST build's slots and registers
-			if (g_stpal) {
-				fwrite(ST_getRemap(), 1, 256, fp);
-				Color hw[16];
-				ST_getHwColours(hw);
-				for (int i = 0; i < 16; ++i) {
-					const uint8_t rgb[3] = { hw[i].r, hw[i].g, hw[i].b };
-					fwrite(rgb, 1, 3, fp);
-				}
-			}
-#endif
+			fwrite(layer, 1, kSTLayerSize, fp);
 			fclose(fp);
 		}
 	}
@@ -191,7 +163,6 @@ void ST_dumpFrame(const uint8_t *page) {
 	}
 }
 
-#ifdef ST_PLANAR
 // ...and once the frame has gone up the screen must show that layer:
 // its hash cannot see a box the push left out. The first frame and
 // row the screen disagreed at, and how many frames did.
@@ -205,24 +176,7 @@ static void ST_replayCheckScreen(const uint8_t *layer) {
 		g_repScrBadRow = row;
 	}
 }
-#endif
 
-#ifdef ATARIST_030
-// ...and what went up: the screen's memory as converted and the colours
-// as the registers got them, a pair a frame (SHASH.BIN). The layer's
-// hash cannot see a box the push left out, nor a page of the display
-// a frame behind. And the push's own time, the conversion and whatever
-// it waits for, apart from the frame's.
-static uint32_t *g_repScrHash;
-static uint32_t g_repPushMs;
-
-static void ST_replayScreenFrame() {
-	if (g_repScrHash && g_repFrames < g_repFrameHashCap) {
-		g_repScrHash[2 * g_repFrames] = ST_screenHash();
-		g_repScrHash[2 * g_repFrames + 1] = ST_hwPaletteHash();
-	}
-}
-#endif
 
 static void ST_replayCloseWindow(uint8_t room) {
 	g_repCur.perf = g_stPerf;
@@ -242,26 +196,14 @@ static void ST_replayReset(uint32_t now, uint32_t steps) {
 		free(g_repFrameHash);
 		g_repFrameHash = (uint32_t *)malloc(steps * sizeof(uint32_t) + 4);
 		g_repFrameHashCap = g_repFrameHash ? steps : 0;
-#ifdef ATARIST_030
-		free(g_repScrHash);
-		g_repScrHash = (uint32_t *)malloc(2 * steps * sizeof(uint32_t) + 8);
-		if (!g_repScrHash) {
-			g_repFrameHashCap = 0;
-		}
-#endif
 	}
-#ifdef ATARIST_030
-	g_repPushMs = 0;
-#endif
 	g_repWins = 0;
 	memset(&g_repCur, 0, sizeof(g_repCur));
 	memset(g_repHist, 0, sizeof(g_repHist));
 	memset(&g_stPerf, 0, sizeof(g_stPerf));
 	g_repLast = now;
 	g_repFrames = g_repMs = g_repWorst = 0;
-#ifdef ST_PLANAR
 	g_repScrBad = 0;
-#endif
 }
 
 // The saved games on disk for the title's Load line: RS<level>_<slot>.SAV
@@ -320,7 +262,6 @@ static int ST_scanSaves(STSave *out, int max, int *newest) {
 	return n;
 }
 
-#ifdef ST_COLOURS
 // On the Amiga data a monster has no palette of its own: its slot is
 // loaded with half of the object palette, entries (monster & 1) * 8
 // on (loadMonsterSprites).
@@ -331,7 +272,6 @@ uint8_t ST_enemyHalves(int level) {
 	}
 	return halves;
 }
-#endif
 
 // Presentation splash: black screen, credit lines centred, shown as
 // soon as the game font is loaded and held while the rest of the
@@ -347,9 +287,8 @@ uint8_t ST_enemyHalves(int level) {
 // layer: the layer is 256 pixels wide and carries the engine's
 // colour remap, while this is full width and wants its own three
 // hardware colours. Anything the game draws afterwards goes through
-// a full refresh, which puts the screen back. The 030 build has no
-// planar screen to write: it decodes the same stream to chunky pixels
-// and shows them through the stub, full width.
+// a full refresh, which puts the screen back. A TT or a Falcon has the
+// same stream decoded to chunky pixels and shown through the stub.
 extern const uint16_t g_splash_w;
 extern const uint16_t g_splash_h;
 extern const uint8_t g_splash_pal[][3];
@@ -357,7 +296,6 @@ extern const uint16_t g_splash_pal_count;
 extern const uint8_t g_splash_rle[];
 extern const uint32_t g_splash_rle_len;
 
-#ifdef ST_PLANAR
 static void stSplashPlanar() {
 	STDL_Surface *screen = STDL_GetVideoSurface();
 	if (screen == 0) {
@@ -409,7 +347,6 @@ static void stSplashPlanar() {
 	}
 	STDL_SetColours(screen, cols, 0, 16);
 }
-#endif
 
 // ...or as a chunky picture through the stub
 static void stSplashChunky(Game *g) {
@@ -461,12 +398,10 @@ static void stSplashChunky(Game *g) {
 }
 
 static void ST_splash(Game *g) {
-#ifdef ST_PLANAR
 	const bool planar = !g_deep;
 	if (planar) {
 		stSplashPlanar();
 	} else
-#endif
 	stSplashChunky(g);
 
 	// The global sprites load behind the splash rather than after the
@@ -479,9 +414,7 @@ static void ST_splash(Game *g) {
 	if (left > 0) {
 		g->_stub->sleep(left);
 	}
-#ifdef ST_PLANAR
 	if (!planar)
-#endif
 	g->_stub->setScreenSize(g->_vid._w, g->_vid._h);
 	memset(g->_vid._frontLayer, 0, g->_vid._layerSize);
 	g->_vid.fullRefresh();
@@ -531,10 +464,7 @@ void Game::run() {
 
 	_res.init();
 	_res.load_TEXT();
-#ifdef ATARIST_030
-	ST_framesInit(this);
-#endif
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	ST_sprSetDecoder(stDecode, this, _res._scratchBuffer, Resource::kScratchBufferSize);
 #endif
 
@@ -825,14 +755,10 @@ void Game::displayTitleScreenAmiga() {
 	info("Title screen");
 #ifdef ATARIST
 	ST_logFreeMemory("title");
-#endif
-#ifdef ST_PLANAR
 	ST_paletteForRoom(0, 0, -1);        // the title chooses its own colours
 	if (g_deep) {
 		ST_deepSlots(0);
 	}
-#endif
-#ifdef ST_COLOURS
 	ST_setColourWeights(0);
 #endif
 	_stub->useFillWindow(false);
@@ -850,7 +776,7 @@ void Game::displayTitleScreenAmiga() {
 		0x17B, 0x788, 0xB84, 0xC92, 0x49C, 0xF00, 0x9A8, 0x9AA,
 		0xCA7, 0xEA3, 0x8BD, 0xBBB, 0xEC7, 0xBCD, 0xDDB, 0xEED
 	};
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// The title only ever sets its own 32 entries. On the first visit
 	// the rest of the logical palette is black and the 16 hardware
 	// colours are all its own; after a level they hold that level's
@@ -913,31 +839,25 @@ void Game::displayTitleScreenAmiga() {
 	int optItems[7];
 	int optCount = 0;
 	optItems[optCount++] = kSkillOpt;
-#ifndef ATARIST_030
-	// the 030 build has one way to show the picture
-#ifdef ST_PLANAR
+#ifdef ATARIST
+	// a TT or a Falcon shows every row there is
 	if (!g_deep)
 #endif
 	optItems[optCount++] = kScreenOpt;
-#endif
 #ifdef ATARIST
 	optItems[optCount++] = kMusicOpt;
 	optItems[optCount++] = kVolumeOpt;
-#ifndef ATARIST_030
-	// the 030 build always mixes at the higher rate
 	if (STDL_VoicesOpen() && !g_deep) {
 		// the rate of the STE's sampled sound; nothing to choose on a
-		// plain ST, or with ste_sound=false
+		// plain ST or with ste_sound=false, and a TT or a Falcon always
+		// mixes at the higher one
 		optItems[optCount++] = kQualityOpt;
 	}
-#endif
-#ifdef ST_PLANAR
 	// the ST's own screen register: a TT's and a Falcon's modes keep
 	// their rate
 	if (!g_deep) {
 		optItems[optCount++] = kHzOpt;
 	}
-#endif
 #endif
 	optItems[optCount++] = kBackOpt;
 	static const int kTextY = 21;
@@ -1149,7 +1069,7 @@ void Game::displayTitleScreenAmiga() {
 						// Each border transition reshapes the surface, so the
 						// whole picture goes back up, not just the line.
 						int want = (g_options.screen + kScreenModes + step) % kScreenModes;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 						// skipping modes this machine lacks the RAM for
 						// (kOverscanMinK)
 						while (!ST_screenModeAvailable(want)) {
@@ -1385,19 +1305,13 @@ void Game::mainLoop() {
 			--_blinkingConradCounter;
 		}
 	}
-#endif
-#ifdef ST_PLANAR
 	_vid.ST_frameBegin();
-#elif defined(ATARIST_030)
-	ST_listBegin();
 #else
 	memcpy(_vid._frontLayer, _vid._backLayer, _vid._layerSize);
 #endif
 	if (!stepLogic()) {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		_vid.ST_frameAbort();
-#elif defined(ATARIST_030)
-		ST_listAbort();
 #endif
 		return;
 	}
@@ -1405,7 +1319,7 @@ void Game::mainLoop() {
 		pge_updateZoom();
 	}
 	prepareAnims();
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	ST_placeIcon();
 #endif
 	drawAnims();
@@ -1414,7 +1328,7 @@ void Game::mainLoop() {
 	if (g_options.enable_password_menu) {
 		printLevelCode();
 	}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	if (_stPaletteMsgCounter != 0) {
 		// Ctrl+P's confirmation, drawn a frame at a time for a
 		// couple of seconds like the level code
@@ -1425,37 +1339,17 @@ void Game::mainLoop() {
 	if (_blinkingConradCounter != 0) {
 		--_blinkingConradCounter;
 	}
-#ifdef ST_PLANAR
-	_vid.ST_frameEnd();
-#elif defined(ATARIST_030)
-	ST_listEnd();
-#endif
 #ifdef ATARIST
+	_vid.ST_frameEnd();
 	if (_stReplaying && g_options.replay_hash) {
 		ST_replayHashFrame(_vid._frontLayer);
 	}
 #endif
-#ifdef ATARIST_030
-	const uint32_t pushT0 = _stReplaying ? _stub->getTimeStamp() : 0;
-#endif
 	_vid.updateScreen();
-#ifdef ATARIST_030
-	ST_listPushed();
-	if (_stReplaying) {
-		g_repPushMs += _stub->getTimeStamp() - pushT0;
-		if (g_options.replay_hash) {
-			ST_replayScreenFrame();
-		}
-	}
-#endif
-#ifdef ST_PLANAR
-	// the 030 build's screen is checked by STDL's add-on, at every flip
-	// (STDL_SDL2_HINT_CHECK)
+#ifdef ATARIST
 	if (_stReplaying && g_options.replay_hash) {
 		ST_replayCheckScreen(_vid._frontLayer);
 	}
-#endif
-#ifdef ATARIST
 	if (_stReplaying) {
 		ST_dumpFrame(_vid._frontLayer);
 	}
@@ -1526,7 +1420,7 @@ bool Game::stepLogic() {
 			info("Room %d", _currentRoom);
 			loadLevelRoom();
 #endif
-#ifdef ST_PLANAR
+#ifdef ATARIST
 			if (_stPaletteReloaded) {
 				// Ctrl+Shift+P's confirmation, once the room is back
 				_stPaletteReloaded = false;
@@ -1534,8 +1428,6 @@ bool Game::stepLogic() {
 				snprintf(_stPaletteMsg, sizeof(_stPaletteMsg), "PALETTE %s", name[0] ? name : "AUTOMATIC");
 				_stPaletteMsgCounter = 50;
 			}
-#endif
-#ifdef ATARIST
 			if (_stLogMemRoom) {
 				// after the level's first room: decoding it is what
 				// allocates the tile pool, so this is the level at
@@ -1578,8 +1470,6 @@ void Game::updateTiming() {
 		}
 		return;
 	}
-#endif
-#ifdef ATARIST
 	// log_fps: average over 64 frames, to RS.LOG. The engine asks for
 	// 30Hz and sleeps when it is ahead, so anything below 30 is what
 	// the machine actually managed.
@@ -1589,9 +1479,7 @@ void Game::updateTiming() {
 		// the longest frame of the window, from the end of the last
 		// one's wait to here: an average hides the frame that hitched
 		static uint32_t worst;
-#ifdef ST_PLANAR
 		static uint16_t gen0;
-#endif
 		const uint32_t now = _stub->getTimeStamp();
 		if (now - _frameTimestamp > worst) {
 			worst = now - _frameTimestamp;
@@ -1605,29 +1493,19 @@ void Game::updateTiming() {
 				// steps = frames + catch-ups: the game's own pace
 				char perf[160];
 				ST_perfFormat(g_stPerf, perf, sizeof(perf));
-#ifdef ST_PLANAR
 				info("fps %d.%d (%d ms/frame) catch-ups %u misses %u worst %dms remap %u pge %d | %s",
 					(int)(64000 / d), (int)((640000 / d) % 10), (int)(d / 64),
 					(unsigned)_logicCatchUps, (unsigned)ST_overscanMisses(),
 					(int)worst, (unsigned)(uint16_t)(ST_remapGen() - gen0), ST_livePges(), perf);
-#else
-				info("fps %d.%d (%d ms/frame) catch-ups %u worst %dms pge %d | %s",
-					(int)(64000 / d), (int)((640000 / d) % 10), (int)(d / 64),
-					(unsigned)_logicCatchUps, (int)worst, ST_livePges(), perf);
-#endif
 			}
 			memset(&g_stPerf, 0, sizeof(g_stPerf));
 			t0 = now;
 			frames = 0;
 			worst = 0;
-#ifdef ST_PLANAR
 			gen0 = ST_remapGen();
-#endif
 			_logicCatchUps = 0;
 		}
 	}
-#endif
-#ifdef ATARIST
 	// Pace to a deadline rather than a pause. The clock is the 200Hz
 	// counter, so time comes in 5ms ticks and 33.3ms is not one of
 	// them: sleeping "33ms less this frame's work" rounded every pause
@@ -1863,7 +1741,6 @@ void Game::ST_replayDone() {
 	}
 	hist[len] = 0;
 	info("REPLAY frame times, 5ms buckets from:%s", hist);
-#ifdef ST_PLANAR
 	if (g_options.replay_hash) {
 		if (g_repScrBad == 0) {
 			info("REPLAY screen: every frame went up as its layer");
@@ -1872,7 +1749,6 @@ void Game::ST_replayDone() {
 				(unsigned)g_repScrBad, (unsigned)g_repScrBadFrame, g_repScrBadRow);
 		}
 	}
-#endif
 	if (g_repFrameHash) {
 		FILE *fp = fopen("FHASH.BIN", "wb");
 		if (fp) {
@@ -1882,29 +1758,11 @@ void Game::ST_replayDone() {
 		}
 	}
 	const uint32_t f = g_repFrames ? g_repFrames : 1;
-#ifdef ATARIST_030
-	if (g_repScrHash) {
-		FILE *fp = fopen("SHASH.BIN", "wb");
-		if (fp) {
-			const uint32_t n = (g_repFrames < g_repFrameHashCap) ? g_repFrames : g_repFrameHashCap;
-			fwrite(g_repScrHash, sizeof(uint32_t), 2 * n, fp);
-			fclose(fp);
-		}
-	}
-	uint32_t convMs, flipMs;
-	ST_screenTimes(&convMs, &flipMs);
-	info("REPLAY push: %d.%02d ms/frame, the conversion %d.%02d, Flip %d.%02d",
-		(int)(g_repPushMs / f), (int)((g_repPushMs * 100 / f) % 100),
-		(int)(convMs / f), (int)((convMs * 100 / f) % 100),
-		(int)(flipMs / f), (int)((flipMs * 100 / f) % 100));
-#endif
-#ifdef ST_PLANAR
 	if (g_deep) {
 		uint32_t flip;
 		ST_deepScreenTimes(&flip);
 		info("REPLAY push: Flip %d.%02d ms/frame", (int)(flip / f), (int)((flip * 100 / f) % 100));
 	}
-#endif
 	const uint32_t sf = steadyFrames ? steadyFrames : 1;
 	info("REPLAY done: %u steps %u frames %u ms, %d.%02d ms/frame, steady %d.%02d, worst %ums, hash %08lx %s",
 		(unsigned)_stRecHdr.steps, (unsigned)g_repFrames, (unsigned)g_repMs,
@@ -2027,7 +1885,7 @@ void Game::playCutscene(int id) {
 			_cut.playCredits();
 		}
 		_mix.stopMusic();
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		uint32_t segHits, segMisses, shpDrawn, shpBaked;
 		ST_segCacheStats(&segHits, &segMisses);
 		ST_shpStats(&shpDrawn, &shpBaked);
@@ -2038,11 +1896,6 @@ void Game::playCutscene(int id) {
 			(unsigned)ST_overscanMisses(), (unsigned)_cut._statLoad,
 			(unsigned)segHits, (unsigned)(segHits + segMisses),
 			(unsigned)shpDrawn, (unsigned)shpBaked);
-#elif defined(ATARIST)
-		info("Cutscene done: %u frames, %u late, %u skipped, %u unshown, work %ums (copy %ums) of %ums budget, ready after %ums",
-			_cut._statFrames, _cut._statLate, _cut._statSkipped, _cut._statNoShow,
-			(unsigned)_cut._statWork, (unsigned)_cut._statCopy,
-			(unsigned)_cut._statBudget, (unsigned)_cut._statLoad);
 #else
 		info("Cutscene done");
 #endif
@@ -2068,7 +1921,7 @@ void Game::inp_handleSpecialKeys() {
 		loadGameState(_stateSlot);
 		_stub->_pi.load = false;
 	}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// Ctrl+P (palette_custom): the room's colours out to a .hex
 	if (_stub->_pi.dumpPalette) {
 		_stub->_pi.dumpPalette = false;
@@ -2121,7 +1974,7 @@ void Game::inp_handleSpecialKeys() {
 	}
 }
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 // The inventory icon lives in the room's background layer, put there
 // only when it changes: from there every restore puts it back, and a
 // frame where nothing changed costs nothing. Drawn afresh every frame
@@ -2169,7 +2022,7 @@ void Game::ST_placeIcon() {
 #endif
 
 void Game::drawCurrentInventoryItem() {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// The icon is already in place (ST_placeIcon). The engine draws it
 	// over everything, so it goes back on top only where a sprite was
 	// drawn across it this frame.
@@ -2293,7 +2146,7 @@ bool Game::handleConfigPanel() {
 	uint8_t colors[] = { 2, 3, 3, 3 };
 	int current = 0;
 	MenuConfirm confirm;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// Rows in pixels rather than cells, placed for Fit: it keeps rows
 	// in runs of ten from row 10 and drops every eleventh, so an
 	// 11-pixel pitch from 100 puts each 8-pixel line inside one run,
@@ -2781,11 +2634,8 @@ void Game::drawAnimBuffer(uint8_t stateNum, AnimBufferState *state) {
 				switch (_res._type) {
 				case kResourceTypeAmiga:
 					{
-#ifdef ST_PLANAR
+#ifdef ATARIST
 						ST_drawCharacterBaked(state->dataPtr, state->x, state->y, state->h, state->w, pge->flags);
-#elif defined(ATARIST_030)
-						ST_drawFrame(kSprKindSPM, state->dataPtr, state->w, state->h, state->x, state->y,
-						             (pge->flags & 2) != 0, true, ((pge->flags & 0x60) == 0x60) ? 0x50 : 0x40);
 #else
 						_vid.AMIGA_decodeSpm(state->dataPtr, _res._scratchBuffer);
 						drawCharacter(_res._scratchBuffer, state->x, state->y, state->h, state->w, pge->flags);
@@ -2903,7 +2753,7 @@ void Game::drawObjectFrame(const uint8_t *bankDataPtr, const uint8_t *dataPtr, i
 	const uint8_t sprite_h = (((sprite_flags >> 0) & 3) + 1) * 8;
 	const uint8_t sprite_w = (((sprite_flags >> 2) & 3) + 1) * 8;
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// the piece whole, at its unclipped place: the bake keys on the
 	// bank bytes, and the layer clips it
 	unsigned stFlags = (sprite_flags & 0x10) ? kSTSpriteXflip : 0;
@@ -2913,9 +2763,6 @@ void Game::drawObjectFrame(const uint8_t *bankDataPtr, const uint8_t *dataPtr, i
 	ST_sprDraw(_vid._frontLayer, kSprKindSPC, src, kSprIdBank | (_res._stBankEpoch & kSprIdEpochMask),
 	           sprite_w, sprite_h, sprite_x, sprite_y, (flags & 0x60) >> 1, stFlags, false);
 	stMarkClipped(_vid, sprite_x, sprite_y, sprite_w, sprite_h);
-#elif defined(ATARIST_030)
-	ST_drawFrame(kSprKindSPC, src, sprite_w, sprite_h, sprite_x, sprite_y,
-	             (sprite_flags & 0x10) != 0, !_eraseBackground, (flags & 0x60) >> 1);
 #else
 	switch (_res._type) {
 	case kResourceTypeAmiga:
@@ -3107,9 +2954,7 @@ void Game::drawCharacter(const uint8_t *dataPtr, int16_t pos_x, int16_t pos_y, u
 	}
 	_vid.markBlockAsDirty(pos_x, pos_y, sprite_clipped_w, sprite_clipped_h, _vid._layerScale);
 }
-#endif
-
-#ifdef ST_PLANAR
+#else
 // drawCharacter for Amiga frames, through the planar bakes: the frame is
 // named by its bytes in the sprite data, drawn whole at its unclipped
 // place, and only decoded on the bake's miss.
@@ -3175,7 +3020,7 @@ int Game::loadMonsterSprites(LivePGE *pge) {
 				for (int i = 0; i < 8; ++i) {
 					_vid.setPaletteColorBE(dst_offset + i, src_offset + i);
 				}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 				if (g_deep) {
 					ST_deepMonster(_curMonsterNum & 1);
 				}
@@ -3569,7 +3414,7 @@ void Game::decodeIconAmiga(uint8_t iconNum, uint8_t *buf) {
 }
 
 void Game::drawIcon(uint8_t iconNum, int16_t x, int16_t y, uint8_t colMask, uint8_t *layer) {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// Into another layer - the icon's place in the background - it
 	// leaves the priority plane alone, so sprites crossing it keep
 	// the fast path; drawCurrentInventoryItem puts it back on top of
@@ -3582,8 +3427,6 @@ void Game::drawIcon(uint8_t iconNum, int16_t x, int16_t y, uint8_t colMask, uint
 	if (front) {
 		_vid.markBlockAsDirty(x, y, 16, 16, _vid._layerScale);
 	}
-#elif defined(ATARIST_030)
-	ST_drawFrame(kSprKindIcon, (const uint8_t *)(uintptr_t)(iconNum + 1), 16, 16, x, y, false, false, colMask << 4);
 #else
 	uint8_t buf[16 * 16];
 	switch (_res._type) {
@@ -3706,7 +3549,7 @@ void Game::handleInventory() {
 				if (_res._type == kResourceTypeAmiga) {
 					// draw outline rectangle
 					static const uint8_t outline_color = 0xE7;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 					ST_hspan(_vid._frontLayer, 57, 56 + 9 * icon_spr_w - 2, 140, outline_color);
 					for (int y = 1; y < 5 * icon_spr_h - 1; ++y) {
 						ST_drawPoint(_vid._frontLayer, 56, 140 + y, outline_color);

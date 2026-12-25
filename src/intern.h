@@ -17,23 +17,6 @@
 #undef ARRAYSIZE
 #define ARRAYSIZE(a) (int)(sizeof(a)/sizeof(a[0]))
 
-// Two Atari builds share ATARIST: STDL, RS.CFG, the title's menus, the
-// sound, record and replay. The ST build (FLASHBAK.TOS) draws its
-// picture in planar layers of its own (video_st.cpp) and quantises it
-// to 16 colours; the 030 build (ATARIST_030, FBACK030.TOS, for a TT or
-// a Falcon) keeps upstream's chunky layers and shows them in 256
-// colours. Everything that is the planar picture is ST_PLANAR, the ST
-// build's alone.
-#if defined(ATARIST) && !defined(ATARIST_030)
-#define ST_PLANAR
-#endif
-// The ST's 16 colours made from the engine's 256 (st_palette.cpp): the
-// ST build's, and the experimental build's (ATARIST_030_ST), which on
-// an ST hands them to STDL's SDL2 add-on so both show the same colours.
-#if defined(ST_PLANAR) || defined(ATARIST_030_ST)
-#define ST_COLOURS
-#endif
-
 // gcc 4.6 will not inline into a function it considers large, and
 // the engine's per-frame workers are exactly that: the profile found
 // 45840 calls a run into an out-of-line copy of READ_BE_UINT16, 90
@@ -199,10 +182,7 @@ struct Options {
 	int ab;                // ST port, hidden: kAb* bits, each turning one optimisation off
 	int replay_dump;       // ST port, hidden: replayed frame to write out as DMP.BIN, 0 none
 	int cutscene;          // ST port, hidden: play this one cutscene (cutscene=0x34) and quit, -1 none
-	int screen_pages;      // ST port, hidden: the 030 build's display pages, 2 or 3 (0: 3)
-#ifdef ATARIST_030_ST
-	bool checkerboard;     // experimental build on an ST: colours between two of the 16 as both
-#endif
+	int screen_pages;      // ST port, hidden: display pages on a TT or a Falcon, 2 or 3 (0: 3)
 };
 
 // ST port: ab= in RS.CFG, for measuring an optimisation against what it
@@ -237,9 +217,6 @@ enum {
 	kAbCutSkipBursts = 1 << 20,    // late cutscene frames skipped up to three in a row, not spread out
 	kAbCutSmallArenas = 1 << 21,   // a 4MB machine's cutscene caches at the 2.5MB sizes
 	kAbCutNoBand = 1 << 22,        // cutscene pages untracked: every copy, clear and push the whole page
-	// the 030 build's
-	kAb030NoKeptFrames = 1 << 23,  // every character's frame and object piece decoded at every draw
-	kAb030NoCompare = 1 << 24,     // STDL converts every group pushed, changed or not
 	kAbNoDeep = 1 << 25            // the ST build in 16 colours on a TT or a Falcon too
 };
 
@@ -267,7 +244,7 @@ enum SoundQuality {
 
 // ST port: fixed-row text is placed on a row it survives Fit on
 // (see ST_textRow); elsewhere the row is used as written.
-#ifdef ST_PLANAR
+#ifdef ATARIST
 int ST_textRow(int y);
 #define TEXT_ROW(y) ST_textRow(y)
 #else

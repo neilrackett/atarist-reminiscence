@@ -3,10 +3,10 @@
  * REminiscence - Flashback interpreter
  * Atari ST port Copyright (C) 2026 Neil Rackett
  *
- * The platform layer both Atari builds share, on STDL: the keyboard,
- * joystick and pads, the clock, and the machine set-up. The ST build's
- * stub adds its planar picture (systemstub_stdl.cpp), the 030 build's
- * its 256-colour one (systemstub_030.cpp).
+ * The platform layer both of the game's screens share, on STDL: the
+ * keyboard, joystick and pads, the clock, and the machine set-up. An
+ * ST's 16 colours are systemstub_stdl.cpp, a TT's and a Falcon's 32
+ * systemstub_deep.cpp.
  */
 
 #ifndef SYSTEMSTUB_ATARI_H__
@@ -20,7 +20,7 @@ extern "C" {
 // No data members: the ST stub's fields keep the offsets they had
 // before this was split out of it.
 struct SystemStub_Atari : SystemStub {
-	// What each build's init does around its screen: STDL and the
+	// What each screen's init does around it: STDL and the
 	// machine before it, the RAM and the machine in the log, and the
 	// joystick and pad bindings.
 	void initMachine();
@@ -51,5 +51,8 @@ struct SystemStub_Atari : SystemStub {
 
 // the RAM the machine has, in K, looked at once (supervisor mode)
 int ST_ramK();
+
+SystemStub *SystemStub_STDL_create();
+SystemStub *SystemStub_Deep_create();
 
 #endif // SYSTEMSTUB_ATARI_H__

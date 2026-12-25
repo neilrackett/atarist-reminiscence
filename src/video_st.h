@@ -168,16 +168,9 @@ inline void ST_buildMap16(uint8_t colMask, uint8_t *map16) {
 uint32_t ST_overscanMisses();
 // the colours the hardware shows, hashed (cutscene replay_hash)
 uint32_t ST_hwPaletteHash();
-#ifdef ATARIST_030
-// the 030 build's screen memory, hashed (cutscene replay_hash)
-uint32_t ST_screenHash();
-// the 030 build's conversion and Flip time since the last call, in ms
-void ST_screenTimes(uint32_t *convMs, uint32_t *flipMs);
-#else
 // the first of layer rows y0-223 the screen does not show as in
 // layer, or -1 (replay_hash: did the pushes leave the screen right?)
 int ST_screenDiffRow(const uint8_t *layer, int y0);
-#endif
 // what a TT or a Falcon shows, to a file (replay_dump=32767)
 void ST_dumpFrame(const uint8_t *page);
 void ST_dumpPage(const uint8_t *page, FILE *fp);
@@ -339,10 +332,7 @@ void ST_copyPage(uint8_t *dst, const uint8_t *src);
 // page, for the first push; false = nothing changed) and records the
 // page as what the screen now shows.
 //
-// The tracking is pagetrack.cpp's, and both Atari builds have it: the
-// 030 build's byte-a-pixel pages have their own ST_copyPage,
-// ST_clearLayer and ST_fillRect there, and its chunky drawing touches
-// the pages as the ST's planar drawing does (pagetrack.h).
+// The tracking is pagetrack.cpp's.
 void ST_pageBandStart(int y0, int y1, uint8_t colour8, uint8_t *front, uint8_t *back, uint8_t *aux);
 void ST_pageBandEnd();
 bool ST_pageShowRect(const uint8_t *page, bool full, int *x, int *y, int *w, int *h);
@@ -502,19 +492,10 @@ static inline uint32_t ST_rol5(uint32_t h) {
 	return (h << 5) | (h >> 27);
 }
 
-// A picture's hash, for the replays and the cutscene bench: h * 33 + each
-// long, not a rotation by five. A row of the layer is 32 longs, so five
-// bits a long turned a whole row back to where it started, and every row
-// folded in alike: a shape a row too high over a plain background hashed
-// the same.
-static inline uint32_t ST_hashLongs(const void *mem, int longs) {
-	const uint32_t *p = (const uint32_t *)mem;
-	uint32_t h = 0x811C9DC5;
-	while (--longs >= 0) {
-		h = (h << 5) + h + *p++;
-	}
-	return h;
-}
+// A picture's hash, for the replays and the cutscene bench: a layer's
+// rows from y0 down, what is seen of them - the priority plane only
+// steers drawing, and two exact ways of drawing may leave it apart.
+uint32_t ST_hashLayer(const uint8_t *layer, int y0);
 
 // the largest free block, in K, as GEMDOS gives it (see ST_logFreeMemory)
 long ST_freeK();

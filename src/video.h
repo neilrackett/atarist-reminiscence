@@ -19,7 +19,7 @@ struct Video {
 	enum {
 		GAMESCREEN_W = 256,
 		GAMESCREEN_H = 224,
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		// ST_restoreDirty and copyRectPlanar both round to a 16-pixel
 		// planar group, so a finer grid only costs scanning
 		SCREENBLOCK_W = 16,
@@ -57,7 +57,7 @@ struct Video {
 	uint8_t *_backLayer;
 	uint8_t *_tempLayer;
 	uint8_t *_tempLayer2;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// Dirty-block bookkeeping, a bit per 16-pixel column and three
 	// masks a row: what has been drawn since the last update, what
 	// is on screen awaiting its restore, and what has been restored
@@ -96,29 +96,12 @@ struct Video {
 	uint16_t _prioDirty[kBlockRows];   // blocks whose priority plane may differ from the room's
 	// has anything been drawn in these blocks since the last update?
 	bool ST_blocksDirty(int x, int y, int w, int h) const;
-#endif
-#ifdef ATARIST
 	// give back what a level kept: its rooms and, on the ST, its tile
 	// pool and sprite bakes
 	void ST_releaseLevelCaches();
 	bool ST_roomFromCache(int level, int room);
 	void ST_roomToCache(int level, int room, const uint8_t *hdr);
 	void ST_roomDrawn();
-#endif
-#ifdef ATARIST_030
-	// What a gameplay frame may start from (displaylist_030.cpp): the
-	// front layer as its last one left it, unless something else has had
-	// the screen since.
-	uint32_t _updates;          // updateScreen calls, all of them
-	uint32_t _playUpdates;      // ... as they stood after the last gameplay frame
-	bool _restoreAll;           // a full refresh since
-	void restoreBlocks(const uint32_t *blk);
-	// Upstream's count a block (2 when drawn on, down one a push) as two
-	// bits a block, a band's 32 blocks a long: the push and the restore
-	// each read 28 longs where they went through 896 bytes, 4.7% of a
-	// Falcon's frame in play.
-	uint32_t _blkTwo[kBlockRows];   // drawn on since the last push
-	uint32_t _blkOne[kBlockRows];   // pushed once, one more to come
 #endif
 	uint8_t _unkPalSlot1, _unkPalSlot2;
 	uint8_t _mapPalSlot1, _mapPalSlot2, _mapPalSlot3, _mapPalSlot4;
@@ -158,7 +141,7 @@ struct Video {
 	void AMIGA_decodeSpm(const uint8_t *src, uint8_t *dst);
 	void AMIGA_decodeIcn(const uint8_t *src, int num, uint8_t *dst);
 	void AMIGA_decodeSpc(const uint8_t *src, int w, int h, uint8_t *dst);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// a sprite's Amiga bitplanes as four planes one after another,
 	// (w / 8) * h bytes each: what the planar bakes read (ST_sprDraw)
 	bool ST_amigaPlanes(int kind, const uint8_t *src, int w, int h, uint8_t *dst);

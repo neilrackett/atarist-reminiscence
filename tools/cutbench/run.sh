@@ -11,19 +11,21 @@
 #
 #   CFG   extra RS.CFG lines, ;-separated: "frame_skip=false;music=false"
 #         for the work a scene takes, replay_hash=true for CUTHASH.BIN
-#   MEM   Hatari --memsize: 4 (default) or 2560 for a 2.5MB machine
+#   MEM   Hatari --memsize, as tools/bench/replay.sh takes it
 #   PROG  the binary (default dist/FLASHBAK.TOS)
 #
 # Defaults are the player's: music on, frame skipping on, screen Fit.
-# Always cycle-exact (see stdl/tests/hatari/run.sh).
+# Always cycle-exact. tools/bench/machine.sh has the machines:
+# st ste megaste tt falcon falconrgb.
 set -u
 TAG=$1; M=$2; shift 2
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$REPO"
 PROG=${PROG:-dist/FLASHBAK.TOS}
-MEM=${MEM:-4}
 RUNS=tmp/cutbench/runs
 mkdir -p "$RUNS"
+. tools/bench/machine.sh
+bench_machine "$M" "${MEM:-4}"
 for S in "$@"; do
 	D="$RUNS/${TAG}_${M}_$S"
 	rm -rf "$D"; mkdir -p "$D"
@@ -33,13 +35,7 @@ for S in "$@"; do
 	cp "$PROG" "$D"/FLASHBAK.TOS
 	printf 'skip_intro=true\nlogging=true\ncutscene=%s\n' "$S" > "$D"/RS.CFG
 	[ -n "${CFG:-}" ] && echo "$CFG" | tr ';' '\n' >> "$D"/RS.CFG
-	# waitfile gives up after two minutes of host time: three of them
-	# cover the credits
-	W="waitfile bench.done $D/RS.LOG"
-	TOS="tmp/tos/TOS 2.06 - UK - Original.IMG" \
-	EXTRA="--cpu-exact on --compatible on --memsize $MEM" MACHINE=$M \
-		stdl/tests/hatari/run.sh "cb_${TAG}_${M}_$S" "$D"/FLASHBAK.TOS 8 \
-		"$W; $W; $W; sleep 1" >/dev/null 2>&1 &
+	bench_start "cb_${TAG}_${M}_$S" "$D" bench.done
 done
 wait
 for S in "$@"; do

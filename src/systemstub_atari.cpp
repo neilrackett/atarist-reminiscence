@@ -3,7 +3,7 @@
  * REminiscence - Flashback interpreter
  * Atari ST port Copyright (C) 2026 Neil Rackett
  *
- * The platform layer both Atari builds share (systemstub_atari.h).
+ * The platform layer both of the game's screens share (systemstub_atari.h).
  */
 
 #include <new>
@@ -12,6 +12,7 @@
 #include "systemstub_atari.h"
 #include "util.h"
 #include "video_st.h"
+#include "deep_st.h"
 
 // The C++ runtime's three entry points the game uses, in place of
 // libstdc++'s. Its operator new throws, and a pure virtual call ends in
@@ -323,16 +324,27 @@ uint32_t SystemStub_Atari::getTimeStamp() {
 	return STDL_GetTicks();
 }
 
-#ifndef ST_PLANAR
-// The counters the ST build's log lines carry (video_st.cpp keeps them
-// there). Of its sprite path the 030 build has none, so what it counts
-// is the rooms decoded (video.cpp) and the banks and monsters loaded
-// (resource.cpp, game.cpp).
-STPerf g_stPerf;
-
-void ST_perfFormat(const STPerf &p, char *buf, int len) {
-	snprintf(buf, len, "room %u mon %u bank %u/%u/%luK",
-		(unsigned)p.roomDecodes, (unsigned)p.monsterLoads,
-		(unsigned)p.bankLoads, (unsigned)p.bankClears, (unsigned long)(p.bankBytes >> 10));
+// _MCH's machine, 2 a TT and 3 a Falcon; no jar, an ST. In supervisor
+// mode: low memory is all that asks for it.
+static long machineCookie() {
+	const uint32_t *jar = *(const uint32_t **)0x5A0;
+	if (jar) {
+		for (; jar[0] != 0; jar += 2) {
+			if (jar[0] == 0x5F4D4348) {
+				return (long)(jar[1] >> 16);
+			}
+		}
+	}
+	return 0;
 }
-#endif
+
+// The screen that suits the machine: the Amiga's own colours on a TT or
+// a Falcon (systemstub_deep.cpp), 16 of them on an ST, STE or Mega STE
+SystemStub *SystemStub_Atari_create() {
+	const long machine = Supexec(machineCookie);
+	if ((machine == 2 || machine == 3) && !(g_options.ab & kAbNoDeep)) {
+		g_deep = g_deepDraw = true;
+		return SystemStub_Deep_create();
+	}
+	return SystemStub_STDL_create();
+}

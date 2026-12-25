@@ -17,10 +17,6 @@
 #endif
 #include "video_st.h"
 #include "deep_st.h"
-#ifdef ATARIST_030
-#include "displaylist_030.h"
-#include "pagetrack.h"
-#endif
 
 Video::Video(Resource *res, SystemStub *stub, WidescreenMode widescreenMode)
 	: _res(res), _stub(stub), _widescreenMode(widescreenMode) {
@@ -29,7 +25,7 @@ Video::Video(Resource *res, SystemStub *stub, WidescreenMode widescreenMode)
 	_w = GAMESCREEN_W * _layerScale;
 	_h = GAMESCREEN_H * _layerScale;
 #endif
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	_layerSize = ST_layerBytes();
 #else
 	_layerSize = _w * _h;
@@ -38,7 +34,7 @@ Video::Video(Resource *res, SystemStub *stub, WidescreenMode widescreenMode)
 	_backLayer = (uint8_t *)calloc(1,_layerSize);
 	_tempLayer = (uint8_t *)calloc(1, _layerSize);
 	_tempLayer2 = (uint8_t *)calloc(1, _layerSize);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	_stBackGen = 0;
 	memset(_blkForce, 0, sizeof(_blkForce));
 	_dlOn = false;
@@ -46,24 +42,15 @@ Video::Video(Resource *res, SystemStub *stub, WidescreenMode widescreenMode)
 	memset(_prioDirty, 0xFF, sizeof(_prioDirty));
 #endif
 #ifndef ATARIST
-	// the ST tracks block state in _blkDirty/_blkShown/_blkOwed instead,
-	// the 030 build in _blkTwo/_blkOne
+	// the ST tracks block state in _blkDirty/_blkShown/_blkOwed instead
 	_screenBlocks = (uint8_t *)calloc(1, (_w / SCREENBLOCK_W) * (_h / SCREENBLOCK_H));
-#endif
-#ifdef ST_PLANAR
+#else
 	memset(_blkDirty, 0, sizeof(_blkDirty));
 	memset(_blkShown, 0, sizeof(_blkShown));
 	memset(_blkOwed, 0, sizeof(_blkOwed));
 #endif
 	_fullRefresh = true;
 	_shakeOffset = 0;
-#ifdef ATARIST_030
-	_updates = 0;
-	_playUpdates = 0;
-	_restoreAll = true;
-	memset(_blkTwo, 0, sizeof(_blkTwo));
-	memset(_blkOne, 0, sizeof(_blkOne));
-#endif
 	_charFrontColor = 0;
 	_charTransparentColor = 0;
 	_charShadowColor = 0;
@@ -93,7 +80,7 @@ Video::~Video() {
 #endif
 }
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 // The cutscene player used the front layer as a page; the back
 // layer is the room as decoded, with the game's colour mapping,
 // which ST_setCutscenePalMode(false) has just put back.
@@ -344,39 +331,12 @@ bool Video::ST_blocksDirty(int x, int y, int w, int h) const {
 }
 #endif
 
-#ifdef ATARIST_030
-// The next run of set blocks in a band's mask. k is the mask from block
-// *i up, shifted down as it is read, so a walk ends at the band's last
-// set block: the run is [*i, *i + *n), and k what is above it.
-static inline bool nextRun32(uint32_t &k, int *i, int *n) {
-	if (k == 0) {
-		return false;
-	}
-	int first = *i;
-	while (!(k & 1)) {
-		k >>= 1;
-		++first;
-	}
-	int len = 0;
-	do {
-		k >>= 1;
-		++len;
-	} while (k & 1);
-	*i = first;
-	*n = len;
-	return true;
-}
-#endif
 
 void Video::markBlockAsDirty(int16_t x, int16_t y, uint16_t w, uint16_t h, int scale) {
 	debug(DBG_VIDEO, "Video::markBlockAsDirty(%d, %d, %d, %d)", x, y, w, h);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	if (_dlOn && ST_dlRecording(_frontLayer)) {
 		return;                      // the display list knows what it drew
-	}
-#elif defined(ATARIST_030)
-	if (ST_listing()) {
-		return;                      // the same
 	}
 #endif
 	// 16-bit operands keep these as muls.w: a plain int product is a
@@ -401,7 +361,7 @@ void Video::markBlockAsDirty(int16_t x, int16_t y, uint16_t w, uint16_t h, int s
 	if (bx2 < bx1) {
 		return;
 	}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// one OR a row: the marks are what the two frame walks used to go
 	// looking for, and this is where they were already known
 	const uint16_t m = (uint16_t)(kSTColsFrom[bx1] & kSTColsTo[bx2]);
@@ -414,11 +374,6 @@ void Video::markBlockAsDirty(int16_t x, int16_t y, uint16_t w, uint16_t h, int s
 	}
 	for (; by1 <= by2; ++by1) {
 		_blkDirty[by1] |= m;
-	}
-#elif defined(ATARIST_030)
-	const uint32_t m = (0xFFFFFFFFUL << bx1) & (0xFFFFFFFFUL >> (31 - bx2));
-	for (; by1 <= by2; ++by1) {
-		_blkTwo[by1] |= m;
 	}
 #else
 	uint8_t *row = _screenBlocks + (int16_t)by1 * (int16_t)cols;
@@ -435,11 +390,8 @@ void Video::markBlockAsDirty(int16_t x, int16_t y, uint16_t w, uint16_t h, int s
 
 void Video::updateScreen() {
 	debug(DBG_VIDEO, "Video::updateScreen()");
-#ifdef ATARIST_030
-	++_updates;
-#endif
 //	_fullRefresh = true;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 #define VIDEO_BLIT(x, y, w, h) _stub->copyRectPlanar((x), (y), (w), (h), _frontLayer)
 #else
 #define VIDEO_BLIT(x, y, w, h) _stub->copyRect((x), (y), (w), (h), _frontLayer, _w)
@@ -448,7 +400,7 @@ void Video::updateScreen() {
 		VIDEO_BLIT(0, 0, _w, _h);
 		_stub->updateScreen(_shakeOffset);
 		_fullRefresh = false;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		// The sprites this frame drew went up with the page and owe
 		// a restore like any other: zeroing the marks here left them
 		// in the front layer for good - a Conrad ghost at the room
@@ -458,8 +410,6 @@ void Video::updateScreen() {
 			_blkDirty[j] = 0;
 			_blkOwed[j] = 0;
 		}
-#endif
-#ifdef ST_PLANAR
 	// A fresh mark blits and then awaits its restore; a restored
 	// block blits once more and is done. Rows needing the same
 	// blocks go up in one call: a sprite spans several eight-pixel
@@ -505,44 +455,6 @@ void Video::updateScreen() {
 		if (count != 0 || !g_options.double_buffer) {
 			_stub->updateScreen(_shakeOffset);
 		}
-	}
-#elif defined(ATARIST_030)
-	// Rows needing the same blocks go up in one box, as the ST build
-	// sends them: a sprite spans several eight-pixel bands, and each box
-	// is a copy through STDL's SDL2 add-on, some 1,060 cycles of a
-	// Falcon's (mostly its code fetched from ST-RAM), where the stub's
-	// own push had been an OR a row: 16 copies a frame became 9.5. A
-	// band's 32 blocks are one long:
-	// the Atari builds read the Amiga data, whose layers are 256x224
-	// (main_atari.cpp).
-	} else {
-		const int rows = kBlockRows;
-		uint32_t band[kBlockRows];
-		for (int j = 0; j < rows; ++j) {
-			band[j] = _blkTwo[j] | _blkOne[j];
-			_blkOne[j] = _blkTwo[j];
-			_blkTwo[j] = 0;
-		}
-		for (int j = 0; j < rows; ) {
-			const uint32_t m = band[j];
-			if (m == 0) {
-				++j;
-				continue;
-			}
-			int j2 = j + 1;
-			while (j2 < rows && band[j2] == m) {
-				++j2;
-			}
-			uint32_t k = m;
-			for (int i = 0, n; nextRun32(k, &i, &n); i += n) {
-				VIDEO_BLIT(i * SCREENBLOCK_W, j * SCREENBLOCK_H, n * SCREENBLOCK_W, (j2 - j) * SCREENBLOCK_H);
-			}
-			j = j2;
-		}
-		// With the display list a still frame pushes nothing, and a
-		// present of nothing is only the colours that changed: they
-		// must still reach the hardware
-		_stub->updateScreen(_shakeOffset);
 	}
 #else
 	} else {
@@ -604,43 +516,16 @@ void Video::updateWidescreen() {
 void Video::fullRefresh() {
 	debug(DBG_VIDEO, "Video::fullRefresh()");
 	_fullRefresh = true;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	memset(_blkDirty, 0, sizeof(_blkDirty));
 	memset(_blkShown, 0, sizeof(_blkShown));
 	memset(_blkOwed, 0, sizeof(_blkOwed));
 	ST_dlInvalidate();
-#elif defined(ATARIST_030)
-	_restoreAll = true;
-	memset(_blkTwo, 0, sizeof(_blkTwo));
-	memset(_blkOne, 0, sizeof(_blkOne));
 #else
 	memset(_screenBlocks, 0, (_w / SCREENBLOCK_W) * (_h / SCREENBLOCK_H));
 #endif
 }
 
-#ifdef ATARIST_030
-// the room back in the front layer, in the blocks of blk
-void Video::restoreBlocks(const uint32_t *blk) {
-	for (int j = 0; j < kBlockRows; ++j) {
-		uint32_t k = blk[j];
-		for (int i = 0, n; nextRun32(k, &i, &n); i += n) {
-			// a few longs a row, here: a call to memcpy a row was most
-			// of a run's cost, 160 a frame, and where the library's
-			// memmove fell in the 68030's instruction cache against this
-			// loop moved a Falcon's frame 0.4ms from one build to the next
-			const int offset = j * (SCREENBLOCK_H * GAMESCREEN_W) + i * SCREENBLOCK_W;
-			uint32_t *d = (uint32_t *)(_frontLayer + offset);
-			const uint32_t *s = (const uint32_t *)(_backLayer + offset);
-			const int longs = n * (SCREENBLOCK_W / 4), skip = GAMESCREEN_W / 4 - longs;
-			for (int y = SCREENBLOCK_H; --y >= 0; d += skip, s += skip) {
-				for (int l = longs; --l >= 0; ) {
-					*d++ = *s++;
-				}
-			}
-		}
-	}
-}
-#endif
 
 void Video::fadeOut() {
 	debug(DBG_VIDEO, "Video::fadeOut()");
@@ -866,11 +751,6 @@ void Video::DOS_decodeSpm(const uint8_t *dataPtr, uint8_t *dst) {
 }
 #endif
 
-// The table decoders below are every Atari build's. The ST build bakes
-// from them; the 030 build decodes a character's frame and its objects'
-// pieces to chunky with them, where upstream's bit loop
-// (AMIGA_planar16) was 8.1ms of a Falcon's 28ms frame in play and, on
-// a 68000 (make experimental), 27% of a Mega STE's and 33% of an STE's.
 #ifdef ATARIST
 // Planes to chunky four pixels at a time: g_spread[p][n] puts the four
 // bits of nibble n at bit p of four bytes, leftmost pixel in the
@@ -891,44 +771,6 @@ static inline void storeBE32(uint8_t *p, uint32_t v, bool aligned) {
 	p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v;
 }
 
-#ifndef ST_PLANAR
-// Chunky pixels four at a time, for everything the 030 build draws in
-// play: a pixel is a byte below 0x80 until its palette is put on it.
-// A 68030 takes a long at any address; the experimental build's 68000
-// only at an even one.
-#ifdef ATARIST_030_ST
-static inline bool longsAt(const uint8_t *p) { return ((uintptr_t)p & 1) == 0; }
-#else
-static inline bool longsAt(const uint8_t *) { return true; }
-#endif
-
-// 0xFF for each pixel of v that has its 0x80 bit set
-static inline uint32_t fill4(uint32_t v) {
-	v &= 0x80808080;
-	return v | (v - (v >> 7));
-}
-
-// 0xFF for each pixel of v that is not 0
-static inline uint32_t solid4(uint32_t v) {
-	return fill4(v + 0x7F7F7F7F);
-}
-
-// the four the other way round
-static inline uint32_t reverse4(uint32_t v) {
-	__asm__ ("ror.w #8,%0\n\tswap %0\n\tror.w #8,%0" : "+d" (v) : : "cc");
-	return v;
-}
-
-// v where m is 0xFF, over what is there
-static inline void blend4(uint8_t *p, uint32_t v, uint32_t m) {
-	uint32_t *d = (uint32_t *)p;
-	if (m == 0xFFFFFFFF) {
-		*d = v;
-	} else if (m != 0) {
-		*d = (*d & ~m) | (v & m);
-	}
-}
-#endif
 
 static void initSpread() {
 	if (g_spread[0][15] == 0) {
@@ -1015,9 +857,7 @@ static void AMIGA_planar8(uint8_t *dst, int w, int h, const uint8_t *src) {
 		src += 4;
 		dst += 8;
 	}
-#ifdef ST_PLANAR
 	g_stPerf.planar8Px += (uint32_t)(w >> 3) * (uint32_t)(h << 3);
-#endif
 }
 
 #else
@@ -1042,99 +882,7 @@ static void AMIGA_planar8(uint8_t *dst, int w, int h, const uint8_t *src) {
 }
 #endif
 
-#ifdef ATARIST_030
-// Eight pixels of a room from a byte of each of four planes: a byte's
-// bits in eight nibbles, the leftmost in the top one, so the planes go
-// together in one long and that opens into two of pixels.
-static uint32_t g_nibbles[256];
-static uint32_t g_fill[16];        // a nibble's: 0xFF in each of its four pixels
-
-// the low four nibbles, a pixel each
-static inline uint32_t open4(uint32_t v) {
-	v = (v | (v << 8)) & 0x00FF00FF;
-	return (v | (v << 4)) & 0x0F0F0F0F;
-}
-
-static void initNibbles() {
-	if (g_nibbles[255] == 0) {
-		for (int b = 0; b < 256; ++b) {
-			uint32_t v = 0;
-			for (int i = 7; i >= 0; --i) {
-				v = (v << 4) | ((b >> i) & 1);
-			}
-			g_nibbles[b] = v;
-		}
-		for (int n = 0; n < 16; ++n) {
-			g_fill[n] = open4(g_nibbles[n]) * 0xFF;
-		}
-	}
-}
-
-// A piece of SGD scenery's rows, w bytes a plane: drawn where src, its
-// own mask, has bits. The loop has to stay inside the 68030's 256-byte
-// instruction cache: the first version read a table a nibble and a
-// plane, grew to 400, and a Falcon's jungle rooms took 1330ms against
-// 940 with upstream's pixel at a time.
-static __attribute__((noinline)) void sgdRows(uint8_t *dst, const uint8_t *src, const uint8_t *p0, int size, int w, int h) {
-	const uint32_t *nib = g_nibbles;
-	const uint32_t *fill = g_fill;
-	const uint8_t *p2 = p0 + size * 2;
-	const int skip = Video::GAMESCREEN_W - w * 8;
-	do {
-		int n = w;
-		do {
-			const uint8_t s = *src++;
-			if (s != 0) {
-				uint32_t v = nib[p2[size]];
-				v = (v + v) | nib[p2[0]];
-				v = (v + v) | nib[p0[size]];
-				v = (v + v) | nib[p0[0]];
-				blend4(dst, open4(v >> 16), fill[s >> 4]);
-				blend4(dst + 4, open4(v & 0xFFFF), fill[s & 15]);
-			}
-			++p0;
-			++p2;
-			dst += 8;
-		} while (--n != 0);
-		dst += skip;
-	} while (--h != 0);
-}
-
-static void AMIGA_planar_mask(uint8_t *dst, int x0, int y0, int w, int h, uint8_t *src, uint8_t *mask, int size) {
-	initNibbles();
-	w *= 2;
-	if (y0 < 0) {
-		src -= y0 * w;
-		mask -= y0 * w;
-		h += y0;
-		y0 = 0;
-	}
-	if (h > Video::GAMESCREEN_H - y0) {
-		h = Video::GAMESCREEN_H - y0;
-	}
-	if (h <= 0 || w <= 0) {
-		return;
-	}
-	dst += y0 * Video::GAMESCREEN_W + x0;
-	if (x0 >= 0 && x0 + w * 8 <= Video::GAMESCREEN_W && longsAt(dst)) {
-		sgdRows(dst, src, mask, size, w, h);
-		return;
-	}
-	// over an edge
-	for (; h > 0; --h, dst += Video::GAMESCREEN_W) {
-		for (int x = 0; x < w * 8; ++x) {
-			const int bit = 7 - (x & 7);
-			const uint8_t *p = mask + (x >> 3);
-			if (((src[x >> 3] >> bit) & 1) && x0 + x >= 0 && x0 + x < Video::GAMESCREEN_W) {
-				dst[x] = (uint8_t)(((p[0] >> bit) & 1) | (((p[size] >> bit) & 1) << 1)
-					| (((p[size * 2] >> bit) & 1) << 2) | (((p[size * 3] >> bit) & 1) << 3));
-			}
-		}
-		src += w;
-		mask += w;
-	}
-}
-#elif !defined(ST_PLANAR)
+#ifndef ATARIST
 // bit i of a plane byte (i = 0 leftmost) -> bit 0 of nibble i, so
 // ORing the four planes shifted 0..3 builds eight 4-bit pixels in
 // one 32-bit word instead of 32 bit tests.
@@ -1296,7 +1044,7 @@ static void DOS_drawTileMask(uint8_t *dst, int x0, int y0, int w, int h, uint8_t
 
 #endif
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 // SGD scenery for the planar layer. A room's placement list names
 // the same tile again and again, out of order, and the original
 // decoder (below) re-unpacks the tile every time the index changes:
@@ -1535,43 +1283,7 @@ static void decodeSgd(uint8_t *dst, const uint8_t *src, const uint8_t *data, Dra
 }
 #endif
 
-#ifdef ATARIST_030
-// A room's 8x8 tile, from a byte of each plane a row; colorKey is 0, or
-// -1 for a tile behind everything, where colour 0 is drawn too.
-static void AMIGA_drawTile(uint8_t *dst, int x, int y, const uint8_t *src, int pal, const bool xflip, const bool yflip, int colorKey) {
-	initNibbles();
-	const uint32_t *nib = g_nibbles;
-	const uint32_t pal4 = pal * 0x01010101U;
-	uint32_t *d = (uint32_t *)(dst + y * Video::GAMESCREEN_W + x);
-	int step = 1;
-	if (yflip) {
-		src += 7;
-		step = -1;
-	}
-	for (int n = 8; --n >= 0; src += step, d += Video::GAMESCREEN_W / 4) {
-		uint32_t v = nib[src[24]];
-		v = (v + v) | nib[src[16]];
-		v = (v + v) | nib[src[8]];
-		v = (v + v) | nib[src[0]];
-		if (v == 0 && colorKey == 0) {
-			continue;
-		}
-		uint32_t q0 = open4(v >> 16), q1 = open4(v & 0xFFFF);
-		if (xflip) {
-			v = reverse4(q0);
-			q0 = reverse4(q1);
-			q1 = v;
-		}
-		if (colorKey == 0) {
-			blend4((uint8_t *)d, q0 | pal4, solid4(q0));
-			blend4((uint8_t *)(d + 1), q1 | pal4, solid4(q1));
-		} else {
-			d[0] = q0 | pal4;
-			d[1] = q1 | pal4;
-		}
-	}
-}
-#elif !defined(ST_PLANAR)
+#ifndef ATARIST
 static const uint8_t *AMIGA_mirrorTileY(const uint8_t *a2) {
 	static uint8_t buf[32];
 
@@ -1655,9 +1367,7 @@ static void DOS_drawTile(uint8_t *dst, int x, int y, const uint8_t *src, int mas
 		dst += pitch;
 	}
 }
-#endif
-
-#ifdef ST_PLANAR
+#else
 // Room tiles straight into the planar layer (see video_st.cpp):
 // prepared once per tile, palette and flip through the colour remap,
 // placed by byte stores. A room draws about a thousand tiles, three
@@ -1887,7 +1597,7 @@ static void ST_decodeLevTiles(uint8_t *dst, const uint8_t *src, int offset10, in
 
 typedef void (*DrawTileProc)(uint8_t *dst, int x, int y, const uint8_t *src, int pal, const bool xflip, const bool yflip, int colorKey);
 
-#ifndef ST_PLANAR
+#ifndef ATARIST
 static void decodeLevHelper(uint8_t *dst, const uint8_t *src, int offset10, int offset12, const uint8_t *a5, bool sgdBuf, DrawTileProc drawTile, uint16_t (*read16)(const void *)) {
 	if (offset10 != 0) {
 		const uint8_t *a0 = src + offset10;
@@ -1962,9 +1672,7 @@ void Video::PC98_decodeMap(int level, int room) {
 	memcpy(_backLayer, _frontLayer, _layerSize);
 	DOS_setLevelPalettes();
 }
-#endif
-
-#ifdef ATARIST
+#else
 // Decoded rooms, kept for going back. Entering a room unpacks its data,
 // unpacks the banks its tiles come from and prepares and places about a
 // thousand tiles: a second or more on an 8MHz ST, half that on a Mega
@@ -1974,13 +1682,9 @@ void Video::PC98_decodeMap(int level, int room) {
 // was drawn with: the header sets the palettes up again, the remap they
 // give is checked, and if it is the same the room is copied back. Only
 // where RAM is to spare (a 4MB machine), and given back with the level.
-// The 030 build keeps the room's own colours, a byte a pixel, so what
-// it kept is good whatever the palette; a Falcon's rooms took 540ms.
 struct STRoomCache {
 	uint8_t *layer;             // Video::_layerSize, from GEMDOS; 0 = empty
-#ifdef ST_PLANAR
 	uint8_t remap[64];          // the colours it was drawn in (ST_roomRemap)
-#endif
 	uint32_t used;
 	int16_t level, levNum, room;
 	uint8_t hdr[16];            // the room data's header: SGD flag, palette slots
@@ -1989,7 +1693,6 @@ enum { kRoomCacheMax = 16 };
 static STRoomCache g_roomCache[kRoomCacheMax];
 static uint32_t g_roomUse;
 
-#ifdef ST_PLANAR
 // What a room is drawn from: its tiles and scenery take their colours
 // from bases 0x00, 0x10, 0x80 and 0x90 and nothing else. Keeping just
 // those keeps a room good when a monster's colours or the text's move;
@@ -2004,7 +1707,6 @@ static bool ST_roomRemapIs(const uint8_t *k) {
 	const uint8_t *r = ST_getRemap();
 	return memcmp(k, r, 32) == 0 && memcmp(k + 32, r + 0x80, 32) == 0;
 }
-#endif
 
 static void ST_roomCacheRelease() {
 	for (int i = 0; i < kRoomCacheMax; ++i) {
@@ -2017,16 +1719,12 @@ static void ST_roomCacheRelease() {
 
 void ST_releaseRamCaches() {
 	ST_roomCacheRelease();
-#ifdef ST_PLANAR
 	ST_sprRelease();
 	ST_tilesRelease();
-#endif
 }
 
 void Video::ST_releaseLevelCaches() {
-#ifdef ST_PLANAR
 	ST_sgdRelease();
-#endif
 	ST_releaseRamCaches();
 }
 
@@ -2048,11 +1746,8 @@ bool Video::ST_roomFromCache(int level, int room) {
 	if (!e) {
 		return false;
 	}
-#ifdef ST_PLANAR
 	ST_paletteForRoom(level + 1, _res->_levNum, room);
-#endif
 	AMIGA_setLevelPalettes(level, e->hdr);
-#ifdef ST_PLANAR
 	if (!ST_roomRemapIs(e->remap)) {
 		++g_stPerf.roomRemap;
 		return false;              // other colours now: drawn afresh, the same setup again
@@ -2060,7 +1755,6 @@ bool Video::ST_roomFromCache(int level, int room) {
 	if (!_res->_sgd) {
 		ST_sgdRelease();
 	}
-#endif
 	++g_stPerf.roomHits;
 	memcpy(_frontLayer, e->layer, _layerSize);
 	e->used = ++g_roomUse;
@@ -2070,13 +1764,9 @@ bool Video::ST_roomFromCache(int level, int room) {
 
 // a room is in the front layer: the back layer is its copy
 void Video::ST_roomDrawn() {
-#ifdef ST_PLANAR
 	ST_copyLayer(_backLayer, _frontLayer);
 	++_stBackGen;
 	ST_prioRoom(_frontLayer, _backLayer, _prioDirty);
-#else
-	memcpy(_backLayer, _frontLayer, _layerSize);
-#endif
 }
 
 void Video::ST_roomToCache(int level, int room, const uint8_t *hdr) {
@@ -2113,9 +1803,7 @@ void Video::ST_roomToCache(int level, int room, const uint8_t *hdr) {
 	e->levNum = (int16_t)_res->_levNum;
 	e->room = (int16_t)room;
 	memcpy(e->hdr, hdr, sizeof(e->hdr));
-#ifdef ST_PLANAR
 	ST_roomRemap(e->remap);
-#endif
 	e->used = ++g_roomUse;
 	memcpy(e->layer, _frontLayer, _layerSize);
 }
@@ -2143,7 +1831,7 @@ void Video::AMIGA_decodeLev(int level, int room) {
 	const uint16_t offset12 = READ_BE_UINT16(tmp + 12);
 	const uint16_t offset14 = READ_BE_UINT16(tmp + 14);
 	static const int kTempMbkSize = 1024;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	typedef char TileBufCheck[(kTempMbkSize == kTileBufTiles) ? 1 : -1];   // g_stTileOrig's size
 #endif
 	uint8_t *buf = (uint8_t *)malloc(kTempMbkSize * 32);
@@ -2153,7 +1841,7 @@ void Video::AMIGA_decodeLev(int level, int room) {
 	int sz = 0;
 	memset(buf, 0, 32);
 	sz += 32;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	const uint32_t tileEpoch = _res->_stBankEpoch;
 	g_stTileOrig[0] = buf;
 #endif
@@ -2171,7 +1859,7 @@ void Video::AMIGA_decodeLev(int level, int room) {
 			const int d1 = _res->getBankDataSize(num);
 			assert(sz + d1 <= kTempMbkSize * 32);
 			memcpy(buf + sz, a6, d1);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 			for (int k = 0; k < d1; k += 32) {
 				g_stTileOrig[(sz + k) >> 5] = a6 + k;
 			}
@@ -2182,14 +1870,14 @@ void Video::AMIGA_decodeLev(int level, int room) {
 				const int d4 = *a1++;
 				assert(sz + 32 <= kTempMbkSize * 32);
 				memcpy(buf + sz, a6 + d4 * 32, 32);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 				g_stTileOrig[sz >> 5] = a6 + d4 * 32;
 #endif
 				sz += 32;
 			}
 		}
 	} while((d0 & 0x8000) == 0);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// The ST draws the room straight into the planar layer with the
 	// colour remap applied, so the palettes (and therefore the
 	// remap) have to be known before the first tile is drawn.
@@ -2201,8 +1889,6 @@ void Video::AMIGA_decodeLev(int level, int room) {
 	if (!_res->_sgd) {
 		ST_sgdRelease();
 	}
-#endif
-#ifdef ST_PLANAR
 	// the chunky room started as colour 0, a colour like any other
 	// once remapped; the SGD decoder fills the layer itself
 	if (tmp[1] != 0) {
@@ -2215,20 +1901,16 @@ void Video::AMIGA_decodeLev(int level, int room) {
 #endif
 	if (tmp[1] != 0) {
 		assert(_res->_sgd);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		ST_decodeSgd(_frontLayer, tmp + offset10, _res->_sgd, level, room);
-#elif defined(ATARIST)
-		decodeSgd(_frontLayer, tmp + offset10, _res->_sgd, AMIGA_planar_mask, level, room);
 #else
 		DrawTileMaskProc drawTileMask = _res->isAmiga() ? AMIGA_planar_mask : DOS_drawTileMask;
 		decodeSgd(_frontLayer, tmp + offset10, _res->_sgd, drawTileMask, level, room);
 #endif
 		offset10 = 0;
 	}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	ST_decodeLevTiles(_frontLayer, tmp, offset10, offset12, tmp[1] != 0);
-#elif defined(ATARIST)
-	decodeLevHelper(_frontLayer, tmp, offset10, offset12, buf, tmp[1] != 0, AMIGA_drawTile, READ_BE_UINT16);
 #else
 	DrawTileProc drawTile = _res->isAmiga() ? AMIGA_drawTile : DOS_drawTile;
 	decodeLevHelper(_frontLayer, tmp, offset10, offset12, buf, tmp[1] != 0, drawTile, _res->_readUint16);
@@ -2240,7 +1922,7 @@ void Video::AMIGA_decodeLev(int level, int room) {
 #else
 	memcpy(_backLayer, _frontLayer, _layerSize);
 #endif
-#ifndef ST_PLANAR
+#ifndef ATARIST
 	AMIGA_setLevelPalettes(level, tmp);
 #endif
 }
@@ -2270,7 +1952,7 @@ void Video::AMIGA_setLevelPalettes(int level, const uint8_t *tmp) {
 	setPaletteSlotBE(0x9, (level == 0) ? _mapPalSlot1 : _mapPalSlot3);
 	// inventory
 	setPaletteSlotBE(0xA, _mapPalSlot3);
-#ifdef ST_COLOURS
+#ifdef ATARIST
 	// Which logical entries are the Amiga's 32 colours: the background
 	// palette is colours 0-15 wherever it is loaded, the object palette
 	// (Conrad, items, the inventory) 16-31. Level 2's extra object
@@ -2345,7 +2027,7 @@ void Video::AMIGA_decodeSpm(const uint8_t *src, uint8_t *dst) {
 	AMIGA_planar16(dst, w, h, 3, buf);
 }
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 // The planes of a character frame or an object piece, unconverted: a
 // frame's three RLE-packed planes with a fourth of zeros, a piece's
 // four as they are - plane after plane for 16 and 32 pixels wide, a
@@ -2485,65 +2167,7 @@ void Video::SEGA_decodeSpm(const uint8_t *src, uint8_t *dst) {
 }
 #endif
 
-#ifdef ATARIST_030
-// Upstream's loops below, four pixels at a time: the source's colours
-// that are not 0 are drawn, mirrored or not, and with kPrio only over
-// pixels the scenery does not hold (0x80). Every pitch is even, so one
-// look at the addresses is enough for all the rows.
-template <bool kMirror, bool kPrio>
-static void drawSprite4(const uint8_t *src, uint8_t *dst, int pitch, int h, int w, uint8_t colMask) {
-	const uint32_t col = colMask * 0x01010101U;
-	const bool longs = longsAt(dst) && longsAt(kMirror ? src + 1 : src);
-	for (; h > 0; --h, src += pitch, dst += Video::GAMESCREEN_W) {
-		const uint8_t *s = kMirror ? src + 1 : src;
-		uint8_t *d = dst;
-		int n = w;
-		for (; longs && n >= 4; n -= 4, d += 4) {
-			uint32_t v;
-			if (kMirror) {
-				s -= 4;
-				v = *(const uint32_t *)s;
-			} else {
-				v = *(const uint32_t *)s;
-				s += 4;
-			}
-			if (v == 0) {
-				continue;
-			}
-			if (kMirror) {
-				v = reverse4(v);
-			}
-			uint32_t m = v + 0x7F7F7F7F;
-			if (kPrio) {
-				m &= ~*(const uint32_t *)d;
-			}
-			blend4(d, v | col, fill4(m));
-		}
-		for (; n > 0; --n, ++d) {
-			const uint8_t c = kMirror ? *--s : *s++;
-			if (c != 0 && !(kPrio && (*d & 0x80))) {
-				*d = c | colMask;
-			}
-		}
-	}
-}
-
-void Video::drawSpriteSub1(const uint8_t *src, uint8_t *dst, int pitch, int h, int w, uint8_t colMask) {
-	drawSprite4<false, false>(src, dst, pitch, h, w, colMask);
-}
-
-void Video::drawSpriteSub2(const uint8_t *src, uint8_t *dst, int pitch, int h, int w, uint8_t colMask) {
-	drawSprite4<true, false>(src, dst, pitch, h, w, colMask);
-}
-
-void Video::drawSpriteSub3(const uint8_t *src, uint8_t *dst, int pitch, int h, int w, uint8_t colMask) {
-	drawSprite4<false, true>(src, dst, pitch, h, w, colMask);
-}
-
-void Video::drawSpriteSub4(const uint8_t *src, uint8_t *dst, int pitch, int h, int w, uint8_t colMask) {
-	drawSprite4<true, true>(src, dst, pitch, h, w, colMask);
-}
-#elif !defined(ST_PLANAR)
+#ifndef ATARIST
 void Video::drawSpriteSub1(const uint8_t *src, uint8_t *dst, int pitch, int h, int w, uint8_t colMask) {
 	debug(DBG_VIDEO, "Video::drawSpriteSub1(0x%X, 0x%X, 0x%X, 0x%X)", pitch, w, h, colMask);
 	while (h--) {
@@ -2665,12 +2289,7 @@ void Video::DOS_drawChar(uint8_t c, int16_t y, int16_t x, bool forceDefaultFont)
 
 void Video::AMIGA_drawStringChar(uint8_t *dst, int pitch, int x, int y, const uint8_t *src, uint8_t color, uint8_t chr) {
 	assert(chr >= 32);
-#ifdef ATARIST_030
-	if (dst == _frontLayer && ST_listGlyph(src, color, chr, x, y)) {
-		return;
-	}
-#endif
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// AMIGA_decodeIcn walks the icon list from the start and then
 	// unpacks a whole 16x16 cell one bit at a time, which costs 5ms
 	// a character on a Mega STE: drawing a screenful of text took
@@ -2712,7 +2331,7 @@ void Video::AMIGA_drawStringChar(uint8_t *dst, int pitch, int x, int y, const ui
 	AMIGA_decodeIcn(src, chr - 32, _res->_scratchBuffer);
 	src = _res->_scratchBuffer;
 #endif
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// pitch 256 = a planar layer / cutscene page; anything else is a
 	// plain chunky buffer (the 320-wide Amiga title screen)
 	if (pitch == GAMESCREEN_W) {
@@ -2721,13 +2340,6 @@ void Video::AMIGA_drawStringChar(uint8_t *dst, int pitch, int x, int y, const ui
 	}
 #else
 	const int stride = 16;
-#endif
-#ifdef ATARIST_030
-	// a cutscene page: the glyph's cell, as the ST's ST_drawGlyph
-	// touches it (pagetrack.h)
-	if (pitch == GAMESCREEN_W) {
-		pageTouch(dst, x, x + 8, y, y + 8);
-	}
 #endif
 	dst += y * pitch + x;
 	for (int y = 0; y < 8; ++y) {
@@ -2857,7 +2469,7 @@ void Video::MAC_decodeMap(int level, int room) {
 #endif
 
 void Video::fillRect(int x, int y, int w, int h, uint8_t color) {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	ST_fillRect(_frontLayer, x, y, w, h, color);
 #else
 	uint8_t *p = _frontLayer + y * _layerScale * _w + x * _layerScale;

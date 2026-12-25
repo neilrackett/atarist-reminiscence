@@ -79,13 +79,11 @@ const uint8_t *Cutscene::getPolygonData() const {
 	return _res->_pol;
 }
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 static inline uint32_t stRot(uint32_t h, uint32_t v) {
 	return ST_rol5(h) ^ v;
 }
-#endif
 
-#ifdef ATARIST
 // the per-frame stats' fields saturate
 static inline uint8_t stSat8(uint32_t v) {
 	return (uint8_t)(v > 255 ? 255 : v);
@@ -98,14 +96,6 @@ static inline uint16_t stSat16(uint32_t v) {
 // a scene part's bit in _stCopyParts (parts past the 16th share one)
 static inline uint16_t stPartBit(int part) {
 	return (uint16_t)(1 << (part < 15 ? part : 15));
-}
-#endif
-
-#ifdef ST_PLANAR
-// a drawn frame's planes from the clip's top row down: the rows a scene
-// can draw (shapes, then the captions under them)
-static uint32_t stHashPage(const uint8_t *page, int y0) {
-	return ST_hashLongs(page + y0 * kSTRowBytes, (Video::GAMESCREEN_H - y0) * (kSTRowBytes / 4));
 }
 #endif
 
@@ -141,14 +131,10 @@ void Cutscene::sync(int frameDelay) {
 			pause = -kMaxDebt;
 		}
 	}
-#endif
-#ifdef ST_PLANAR
 	if (pause > 0 && _stBakeHead != _stBakeTail && !(g_options.ab & kAbCutNoIdleBake)) {
 		stIdleBake(pause);
 		pause -= (int32_t)(_stub->getTimeStamp() - now);
 	}
-#endif
-#ifdef ATARIST
 	_stLastDelay = delay;
 	_stLastBudget = budget;
 	_stLastLate = pause <= 0;
@@ -171,7 +157,7 @@ void Cutscene::copyPalette(const uint8_t *pal, uint16_t num) {
 }
 
 void Cutscene::updatePalette() {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	if (g_options.ab & kAbCutNoPalette) {
 		_newPal = false;
 	}
@@ -180,7 +166,7 @@ void Cutscene::updatePalette() {
 		const uint8_t *p = _palBuf;
 		for (int i = 0; i < 32; ++i) {
 			const uint16_t color = READ_BE_UINT16(p); p += 2;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 			// a palette op sets one bank of 16, often to much the same
 			// colours: convert and pass on only the entries that moved
 			// (a change cost ~32K cycles, 4ms, about once a frame)
@@ -216,11 +202,11 @@ void Cutscene::updateScreen() {
 		flags = kStFSkipped;
 	} else {
 		SWAP(_frontPage, _backPage);
-#ifdef ST_PLANAR
 		if (_stHash && _stHashN < kStHashMax) {
-			_stHash[_stHashN++] = stHashPage(_frontPage, _gfx._cry);
+			// from the clip's top row down: the rows a scene can draw
+			// (shapes, then the captions under them)
+			_stHash[_stHashN++] = ST_hashLayer(_frontPage, _gfx._cry);
 		}
-#endif
 		if (_stSkipShow) {
 			// The frame was drawn - it had to be, the next one builds
 			// on it - but nobody has to see it: pushing a page to the
@@ -237,20 +223,11 @@ void Cutscene::updateScreen() {
 			_stub->updateScreen(0);
 			const uint32_t dt = _stub->getTimeStamp() - t0;
 			ST_dumpFrame(_frontPage);
-#ifdef ST_PLANAR
 			if (!(g_options.ab & kAbCutNoPush)) {
 				stCheckShown(_frontPage);
 			}
-#endif
 			_statCopy += dt;
 			_stCur.push = _stLastPush = stSat8(dt);
-#ifndef ST_PLANAR
-			// the screen, not the page: what the band leaves out is
-			// the conversion
-			if (_stHash && _stHashN < kStHashMax) {
-				_stHash[_stHashN++] = ST_screenHash();
-			}
-#endif
 		}
 	}
 	if (_stPalHash && !(flags & kStFSkipped) && _stPalHashN < kStHashMax) {
@@ -269,10 +246,9 @@ void Cutscene::updateScreen() {
 // A scripted scene on banded pages: all three pages and the screen
 // start cleared, so the band's outside is the same everywhere, and
 // from then on only what changed inside it moves (see
-// ST_pageBandStart; the 030 build's pages, a byte a pixel, are
-// tracked as the ST's are). The shapes are clipped to the Graphics
-// rect; the ellipse filler can reach one row past it. kAbCutNoBand
-// leaves the tracking off: every copy and push takes the whole page.
+// ST_pageBandStart). The shapes are clipped to the Graphics rect; the
+// ellipse filler can reach one row past it. kAbCutNoBand leaves the
+// tracking off: every copy and push takes the whole page.
 void Cutscene::stBandedLoop(uint16_t num) {
 	ST_clearLayer(_frontPage, 0xC0);
 	ST_clearLayer(_backPage, 0xC0);
@@ -281,19 +257,15 @@ void Cutscene::stBandedLoop(uint16_t num) {
 	if (!(g_options.ab & kAbCutNoBand)) {
 		ST_pageBandStart(_gfx._cry, _gfx._cry + _gfx._crh + 1, 0xC0, _frontPage, _backPage, _auxPage);
 	}
-#ifdef ST_PLANAR
 	if (!ST_segCacheBegin()) {
 		warning("Cutscene polygon cache: no memory");
 	}
 	_stBakeHead = _stBakeTail = 0;
 	_stBakeMs = 20;
-#endif
 	stStatsBegin();
 	mainLoop(num);
 	stStatsEnd();
-#ifdef ST_PLANAR
 	ST_segCacheEnd();
-#endif
 	ST_pageBandEnd();
 }
 
@@ -303,26 +275,19 @@ void Cutscene::stBandedLoop(uint16_t num) {
 void Cutscene::stShow(const uint8_t *page) {
 	int x, y, w, h;
 	if (ST_pageShowRect(page, _stShowFull, &x, &y, &w, &h)) {
-#ifdef ST_PLANAR
 		// one sync per push: copyRectPlanar makes its own for a
 		// whole page
 		if (h >= 96 && h < Video::GAMESCREEN_H - 8) {
 			ST_beamSync();
 		}
 		_stub->copyRectPlanar(x, y, w, h, page);
-#else
-		// converted at the next updateScreen
-		_stub->copyRect(x, y, w, h, page, _vid->_w);
-#endif
 	}
 	_stShowFull = false;
 }
 
-#ifdef ST_PLANAR
 // replay_hash: the screen must now show the page, every row of it,
-// which a page's hash cannot tell (the 030 build's frame hashes are
-// of the screen itself). After updateScreen, which on a TT or a Falcon
-// is what puts it up.
+// which a page's hash cannot tell. After updateScreen, which on a TT or
+// a Falcon is what puts it up.
 void Cutscene::stCheckShown(const uint8_t *page) {
 	if (_stHash) {
 		const int row = ST_screenDiffRow(page, 0);
@@ -333,10 +298,7 @@ void Cutscene::stCheckShown(const uint8_t *page) {
 		}
 	}
 }
-#endif
-#endif
 
-#ifdef ATARIST
 // Called after a frame is shown: does the next one get drawn? Frames
 // are skipped one at a time while the scripted clock is more than a
 // frame ahead, a few in a row at most so the scene never freezes.
@@ -396,15 +358,11 @@ void Cutscene::stStatsBegin() {
 	}
 	_stRing = (StFrameStat *)malloc(kStRing * sizeof(StFrameStat));
 	_stRingN = 0;
-#ifdef ST_PLANAR
 	g_stCutStats = _stRing != 0;
-#endif
 	memset(_stHist, 0, sizeof(_stHist));
-#ifdef ST_PLANAR
 	ST_segCacheStats(&_stSegHit0, &_stSegMiss0);
 	ST_shpStats(&_stShpDrawn0, &_stShpBaked0);
 	_stTouch0 = g_stCutTouchGR;
-#endif
 	if (g_options.replay_hash) {
 		_stHash = (uint32_t *)malloc(kStHashMax * sizeof(uint32_t));
 		_stPalHash = (uint32_t *)malloc(kStHashMax * sizeof(uint32_t));
@@ -457,7 +415,6 @@ void Cutscene::stStatsFrame(uint8_t flags) {
 	}
 	f.work = stSat16(_stLastDelay < 0 ? 0 : (uint32_t)_stLastDelay);
 	f.budget4 = stSat8((uint32_t)_stLastBudget >> 2);
-#ifdef ST_PLANAR
 	uint32_t hit, miss, drawn, baked;
 	ST_segCacheStats(&hit, &miss);
 	ST_shpStats(&drawn, &baked);
@@ -474,7 +431,6 @@ void Cutscene::stStatsFrame(uint8_t flags) {
 		f.touchGR = stSat16(t);
 		_stTouch0 = g_stCutTouchGR;
 	}
-#endif
 	if (_stKeys) {
 		const int cur = _stKeyCur;
 		const int p1 = cur == 0 ? 2 : cur - 1;
@@ -571,11 +527,8 @@ void Cutscene::stStatsEnd() {
 		}
 		free(_stRing);
 		_stRing = 0;
-#ifdef ST_PLANAR
 		g_stCutStats = false;
-#endif
 	}
-#ifdef ST_PLANAR
 	if (_stHash) {
 		if (_stScrBad == 0) {
 			info("CUTSCREEN %02X: the screen showed its page after all %u pushes", _stSceneId, (unsigned)_stScrPushes);
@@ -584,7 +537,6 @@ void Cutscene::stStatsEnd() {
 				_stSceneId, (unsigned)_stScrBad, (unsigned)_stScrPushes, _stScrBadFrame, _stScrBadRow);
 		}
 	}
-#endif
 	// appended scene by scene: "CUTH", the scene id, the count, then
 	// a big-endian word per drawn frame - the pixels in CUTHASH.BIN,
 	// the colours they were shown in in CUTPAL.BIN
@@ -609,15 +561,11 @@ void Cutscene::stStatsEnd() {
 	free(_stKeys);
 	_stKeys = 0;
 }
-#endif
 
-#ifdef ATARIST
 // (int16_t)(sin(a * M_PI / 180) * 256) for a in 0..359, tabulated:
 // the ST has no FPU, and six soft-float sin/cos calls came to ~50ms
-// per rotated shape - most of a whole frame's budget. The 030 build is
-// soft-float too (a stock Falcon has no FPU), and the prescan pays
-// them as well: level 2's opening waited 1.7s on a TT before its first
-// frame.
+// per rotated shape - most of a whole frame's budget. The prescan pays
+// them as well.
 static const int16_t _sinTable[360] = {
 	   0,    4,    8,   13,   17,   22,   26,   31,   35,   40,   44,   48,
 	  53,   57,   61,   66,   70,   74,   79,   83,   87,   91,   95,  100,
@@ -806,8 +754,6 @@ void Cutscene::clearBackPage() {
 		return;
 	}
 	const uint32_t t0 = _stub->getTimeStamp();
-#endif
-#ifdef ST_PLANAR
 	const uint32_t c0 = g_stCutCopyGR;
 #endif
 	if (_clearScreen == 0) {
@@ -831,10 +777,8 @@ void Cutscene::clearBackPage() {
 		StFrameStat &f = _stRing[_stRingN - 1];
 		const uint32_t dt = _stub->getTimeStamp() - t0 + f.restore;
 		f.restore = stSat8(dt);
-#ifdef ST_PLANAR
 		const uint32_t gr = g_stCutCopyGR - c0 + f.restoreGR;
 		f.restoreGR = stSat16(gr);
-#endif
 	}
 #endif
 }
@@ -973,16 +917,10 @@ void Cutscene::op_refreshScreen() {
 		// while nothing drawn depends on the old mapping
 		++_stPart;
 		if (_stPrescan) {
-#ifdef ST_COLOURS
 			ST_cutscenePalPart(_stPart);
-#endif
 		} else {
-#ifdef ST_COLOURS
 			ST_cutscenePalLock(_stPart);
-#endif
-#ifdef ST_PLANAR
 			ST_shpColoursChanged(); // sprites are baked in colour
-#endif
 			if (!(g_options.ab & kAbCutHideAlways)) {
 				_stUsesCopyScreen = (_stCopyParts & stPartBit(_stPart)) != 0;
 			}
@@ -1021,16 +959,14 @@ void Cutscene::op_waitForSync() {
 	}
 }
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 // what the polygon cache takes: every polygon but the alpha shadows
 // (the reference converter's) and the Mac logo's concave fill
 bool Cutscene::stSegCacheable() const {
 	return ST_segCacheOn() && !_isConcavePolygonShape && _vid->_layerScale == 1
 		&& !(_hasAlphaColor && _primitiveColor > 0xC7);
 }
-#endif
 
-#ifdef ST_PLANAR
 // One primitive's bounds from its data, relative to the shape's origin
 // and a pixel wider than anything its fill draws (the ellipse filler
 // can reach a row past its radius).
@@ -1259,13 +1195,9 @@ void Cutscene::checkShape(uint16_t shapeOffset) {
 void Cutscene::drawShape(const uint8_t *data, int16_t x, int16_t y) {
 	debug(DBG_CUT, "Cutscene::drawShape()");
 	
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// a sprite's bake may fall in a skipped frame's wait (stIdleBake)
 	if (_stPrescan || (stSkipDraw() && !_stBakePage)) {
-		return;
-	}
-#elif defined(ATARIST)
-	if (_stPrescan || stSkipDraw()) {
 		return;
 	}
 #else
@@ -1273,7 +1205,7 @@ void Cutscene::drawShape(const uint8_t *data, int16_t x, int16_t y) {
 		return;
 	}
 #endif
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	uint8_t *const page = _stBakePage ? _stBakePage : _backPage;
 #else
 	uint8_t *const page = _backPage;
@@ -1286,7 +1218,7 @@ void Cutscene::drawShape(const uint8_t *data, int16_t x, int16_t y) {
 		pt.y = READ_BE_UINT16(data) + y; data += 2;
 		int16_t rx = READ_BE_UINT16(data); data += 2;
 		int16_t ry = READ_BE_UINT16(data); data += 2;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		++_stCur.ellipses;
 		// new to the cache (op_drawShape replays one seen before): its
 		// rows kept, from the shape's origin, and drawn from them
@@ -1308,7 +1240,7 @@ void Cutscene::drawShape(const uint8_t *data, int16_t x, int16_t y) {
 		scalePoints(&pt, 1, _vid->_layerScale);
 		_gfx.drawPoint(_primitiveColor, &pt);
 	} else {
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		// op_drawShape (or a shape sprite's bake) has already replayed
 		// any polygon this scene drew before (segHit); a new one is
 		// read relative to its origin, recorded, and drawn from the
@@ -1343,7 +1275,7 @@ void Cutscene::drawShape(const uint8_t *data, int16_t x, int16_t y) {
 				++pt;
 			}
 		}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		if (cached) {
 			if (ST_segRecordDraw(key, _vertices, numVertices, x, y, _primitiveColor)) {
 				return;
@@ -1355,7 +1287,7 @@ void Cutscene::drawShape(const uint8_t *data, int16_t x, int16_t y) {
 		}
 #endif
 		scalePoints(_vertices, numVertices, _vid->_layerScale);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		if (_hasAlphaColor && _primitiveColor > 0xC7) {
 			++_stCur.shadows;
 		}
@@ -1379,7 +1311,7 @@ void Cutscene::op_drawShape() {
 		y = fetchNextCmdWord();
 	}
 	checkShape(shapeOffset);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	if (_stPrescan || stSkipDraw() || (g_options.ab & kAbCutNoDraw)) {
 		// the palette prescan only needs the command stream advanced;
 		// a skipped frame likewise
@@ -1388,10 +1320,6 @@ void Cutscene::op_drawShape() {
 	++_stCur.shapes;
 	if (_stKeys) {
 		stStatsKey(stRot(stRot(stRot(shapeOffset, x), y), _clearScreen));
-	}
-#elif defined(ATARIST)
-	if (_stPrescan || stSkipDraw()) {
-		return;
 	}
 #endif
 
@@ -1402,7 +1330,7 @@ void Cutscene::op_drawShape() {
 
 	const uint8_t *shapeData = shapeDataTable + READ_BE_UINT16(shapeOffsetTable + (shapeOffset & 0x7FF) * 2);
 	uint16_t primitiveCount = READ_BE_UINT16(shapeData); shapeData += 2;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// a foreground shape as one sprite (see ST_shpFind); a background
 	// shape is drawn once a part, so it never pays for a bake
 	if (_clearScreen == 0 && stShapeSprite(shapeOffset, x, y, shapeData, primitiveCount, verticesOffsetTable, verticesDataTable)) {
@@ -1434,7 +1362,7 @@ void Cutscene::op_drawShape() {
 		_primitiveColor = 0xC0 + color;
 		drawShape(primitiveVertices, x + dx, y + dy);
 	}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	if (segOn) {
 		ST_segShapeEnd();
 	}
@@ -1455,7 +1383,7 @@ void Cutscene::op_setPalette() {
 	uint16_t off = READ_BE_UINT16(_polPtr + 6);
 	const uint8_t *p = _polPtr + off + num * 32;
 	copyPalette(p, palNum ^ 1);
-#ifdef ST_COLOURS
+#ifdef ATARIST
 	if (_stPrescan) {
 		// the colours as AMIGA_convertColor reads them, kept at four
 		// bits a channel
@@ -1476,7 +1404,7 @@ void Cutscene::op_setPalette() {
 		_palBuf[0x21] = 0xFF;
 	}
 	_paletteNum = num;
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	// planar pages bake colours at draw time, so the palette (and
 	// therefore the colour remap) must be current before this
 	// frame's shapes are drawn, not applied at the next flip
@@ -1503,7 +1431,7 @@ void Cutscene::op_drawCaptionText() {
 			memset(_frontPage + y * _vid->_w, 0xC0, h * _vid->_w);
 #endif
 		}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		if (!_stPrescan) {
 			_stCur.flags |= kStFCaption;
 		}
@@ -1699,7 +1627,7 @@ void Cutscene::op_drawShapeScale() {
 	uint16_t zoom = fetchNextCmdWord() + 512;
 	_shape_ix = fetchNextCmdByte();
 	_shape_iy = fetchNextCmdByte();
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	if (!_stPrescan && !stSkipDraw()) {
 		if (g_options.ab & kAbCutNoDraw) {
 			return;
@@ -1960,7 +1888,7 @@ void Cutscene::op_drawShapeScaleRotate() {
 	if (shapeOffset & 0x1000) {
 		r3 = fetchNextCmdWord();
 	}
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	if (!_stPrescan && !stSkipDraw()) {
 		if (g_options.ab & kAbCutNoDraw) {
 			return;
@@ -2101,7 +2029,7 @@ void Cutscene::op_drawTextAtPos() {
 		int16_t y = (int8_t)fetchNextCmdByte() * 8;
 		if (!_creditsSequence) {
 			const uint8_t *str = _res->getCineString(strId & 0xFFF);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 			if (g_options.ab & kAbCutNoText) {
 				str = 0;
 			}
@@ -2136,7 +2064,7 @@ void Cutscene::op_drawTextAtPos() {
 		_stub->copyRect(0, 0, _vid->_w, _vid->_h, _backPage, _vid->_w);
 #endif
 					_stub->updateScreen(0);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 					stCheckShown(_backPage);
 #endif
 				} else {
@@ -2202,7 +2130,7 @@ uint16_t Cutscene::fetchNextCmdWord() {
 }
 
 #ifdef ATARIST
-// The 030 build's colours are exact, so it walks the script only to
+// On a TT or a Falcon the colours are exact, and the walk is only to
 // learn which parts build each frame on the last (_stCopyParts), for
 // the frame skipper.
 void Cutscene::stPrescanPalette(uint16_t num) {
@@ -2232,16 +2160,12 @@ void Cutscene::stPrescanPalette(uint16_t num) {
 	const int savedTextIndex = _creditsTextIndex;
 	const int savedTextLen = _creditsTextLen;
 
-#ifdef ST_COLOURS
 	ST_cutscenePalReset();
-#endif
 	_stCopyParts = 0;
 	_stPrescan = true;
 	_stPrescanOps = 0;
 	_stPart = 0;
-#ifdef ST_COLOURS
 	ST_cutscenePalPart(0);
-#endif
 	mainLoop(num);
 	_stPrescan = false;
 
@@ -2259,9 +2183,7 @@ void Cutscene::stPrescanPalette(uint16_t num) {
 	_stop = false;
 	_stPart = 0;
 	_stUsesCopyScreen = (g_options.ab & kAbCutHideAlways) ? _stCopyParts != 0 : (_stCopyParts & stPartBit(0)) != 0;
-#ifdef ST_COLOURS
 	ST_cutscenePalLock(0);
-#endif
 }
 #endif
 
@@ -2289,7 +2211,7 @@ void Cutscene::mainLoop(uint16_t num) {
 	c.r = c.g = c.b = 0;
 	for (int i = 0; i < 0x20; ++i) {
 		_stub->setPaletteEntry(0xC0 + i, &c);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		_stPalApplied[i] = 0x000;
 #endif
 	}
@@ -2487,7 +2409,7 @@ void Cutscene::prepare() {
 }
 
 void Cutscene::playCredits() {
-#ifdef ST_COLOURS
+#ifdef ATARIST
 	ST_setCutscenePalMode(true);
 #endif
 	if (_res->isMac()) {
@@ -2531,11 +2453,9 @@ void Cutscene::playCredits() {
 		}
 	}
 	_creditsSequence = false;
-#ifdef ST_COLOURS
+#ifdef ATARIST
 	ST_cutscenePalUnlock();
 	ST_setCutscenePalMode(false);
-#endif
-#ifdef ST_PLANAR
 	_vid->ST_rebakeRoom();
 #endif
 }
@@ -2562,7 +2482,7 @@ void Cutscene::playText(const char *str) {
 		memset(_backPage, 0xC0, _vid->_layerSize);
 #endif
 	drawText(0, y, (const uint8_t *)str, 0xC1, _backPage, kTextJustifyAlign);
-#ifdef ST_PLANAR
+#ifdef ATARIST
 	_stub->copyRectPlanar(0, 0, _vid->_w, _vid->_h, _backPage);
 #else
 	_stub->copyRect(0, 0, _vid->_w, _vid->_h, _backPage, _vid->_w);
@@ -2589,10 +2509,8 @@ void Cutscene::play() {
 		_statFrames = _statLate = _statSkipped = _statNoShow = 0;
 		_statWork = _statBudget = _statCopy = 0;
 		prepare();
-#ifdef ST_COLOURS
+#ifdef ATARIST
 		ST_setCutscenePalMode(true);
-#endif
-#ifdef ST_PLANAR
 		// A cutscene is a half-height picture centred in the frame,
 		// with its captions on the middle line. Fit would squash it
 		// for nothing - the 12 rows Fill hides at each end are blank
@@ -2673,11 +2591,9 @@ void Cutscene::play() {
 		} else if (_id == 8 && g_options.play_caillou_cutscene) {
 			playSet(_caillouSetData, 0x5E4);
 		}
-#ifdef ST_COLOURS
+#ifdef ATARIST
 		ST_cutscenePalUnlock();
 		ST_setCutscenePalMode(false);
-#endif
-#ifdef ST_PLANAR
 		if (fillForCutscene) {
 			_stub->setScreenMode(kScreenFit);
 		}
@@ -2824,7 +2740,7 @@ void Cutscene::playSet(const uint8_t *p, int offset) {
 			_stub->setPaletteEntry(0xC0 + j, &c);
 		}
 
-#ifdef ST_PLANAR
+#ifdef ATARIST
 		_stub->copyRectPlanar(0, 0, _vid->_w, _vid->_h, _backPage);
 #else
 		_stub->copyRect(0, 0, _vid->_w, _vid->_h, _backPage, _vid->_w);
