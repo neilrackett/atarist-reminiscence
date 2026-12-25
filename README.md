@@ -24,7 +24,7 @@ So, just three decades after the original was released...
 - Sound effects are original Amiga samples on STE, TT and Falcon, YM versions on regular ST.
 - Music is original ProTracker MODs on STE, TT and Falcon, YM versions on regular ST.
 - A TT or a Falcon shows the Amiga's own colours, all of the picture, and
-  has high quality sound (the Falcon so far only tried in an emulator).
+  has high quality sound.
 
 ## Installing
 
