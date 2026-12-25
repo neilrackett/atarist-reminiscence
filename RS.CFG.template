@@ -70,11 +70,11 @@
 # Play music. Needs the tracks in a MUSIC\ folder beside this file -
 # see the README for making them from your own disks; without them the
 # game is simply quiet. true plays the original Amiga modules (.MOD)
-# on an STE or Mega STE, and the YM chip versions (.STM) on any other
-# ST or where a module is missing; ym plays the YM versions
-# everywhere; false turns music off. Sampled effects need an STE and
-# play regardless of this. Options on the title menu switches between
-# off, YM and the modules for the current run.
+# on an STE, Mega STE, TT or Falcon, and the YM chip versions (.STM)
+# on any other ST or where a module is missing; ym plays the YM
+# versions everywhere; false turns music off. Sampled effects need one
+# of those four and play regardless of this. Options on the title menu
+# switches between off, YM and the modules for the current run.
 # (default: true)
 #music=false
 

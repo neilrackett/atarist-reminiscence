@@ -2,6 +2,9 @@
 
 [← Back to the README](../README.md)
 
+These are for an ST, an STE and a Mega STE: a TT and a Falcon show the
+Amiga's own colours, and ignore them.
+
 The ST shows 16 colours at a time, so for every room the game picks
 16 from the 50 or more the Amiga graphics use, favouring the colours
 that cover most of the level's rooms and the ones Conrad and the

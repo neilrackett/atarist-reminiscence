@@ -20,9 +20,9 @@ So, just three decades after the original was released...
 ## Requirements
 
 - 4MB RAM recommended (but should work in 2.5MB).
-- 3.5MB of hard disk space.
-- Sound effects are original Amiga samples on STE, YM versions on regular ST.
-- Music is original ProTracker MODs on STE, YM versions on regular ST.
+- 6MB of hard disk space (3.5MB without the optional `UNPACKED` folder).
+- Sound effects are original Amiga samples on STE, TT and Falcon, YM versions on regular ST.
+- Music is original ProTracker MODs on STE, TT and Falcon, YM versions on regular ST.
 - A TT or a Falcon shows the Amiga's own colours, all of the picture, and
   has high quality sound (the Falcon so far only tried in an emulator).
 
@@ -119,8 +119,8 @@ next to `FLASHBAK.TOS`, alongside `DATA\`.
 ### Music
 
 The score is on the disks, in `music/` — one ProTracker module per
-track. An STE or Mega STE plays the modules as they are, on its DMA
-sound. Every other ST plays YM2149 versions of them, converted
+track. An STE, a Mega STE, a TT or a Falcon plays the modules as they
+are, on its DMA sound. Every other ST plays YM2149 versions of them, converted
 offline: a chip cover rather than the original, since three square
 waves keep the notes but not the instruments.
 
@@ -132,9 +132,9 @@ copies each module into `dist/MUSIC` and converts it there too. Copy
 that `MUSIC\` folder to your ST, next to `FLASHBAK.TOS` and alongside
 `DATA\`.
 
-Music then plays by default: an STE plays the modules and any other ST
-the YM versions. On an STE, Options on the title menu switches between
-the two; `music=ym` in `RS.CFG` starts with the YM versions, and
+Music then plays by default: an STE, a TT or a Falcon plays the modules
+and any other ST the YM versions. Where the modules play, Options on the
+title menu switches between the two; `music=ym` in `RS.CFG` starts with the YM versions, and
 `music=false` turns music off.
 
 The modules are not free on an STE: mixing four sampled voices takes
@@ -152,7 +152,8 @@ missing track is noted once in `RS.LOG` (with `logging=true`).
 ## Custom palettes
 
 You can replace the 16 colours the game picks for each room with your own:
-see [Custom palettes](docs/custom-palettes.md).
+see [Custom palettes](docs/custom-palettes.md). A TT or a Falcon shows
+the Amiga's own colours and has no use for them.
 
 ## Configuration
 
