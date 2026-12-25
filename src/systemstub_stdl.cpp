@@ -25,16 +25,13 @@ extern "C" {
 #include "util.h"
 #include "video_st.h"
 #include "st_palette.h"
-#include "palette_tables.h"
-#include "deep_st.h"
-
 
 static const int kMaxSrcW = 320;
 static const int kMaxSrcH = 224;
 static const int kScreenStride = 160;
 // the tallest surface an open border gives (both borders: 273 rows)
 static const int kMaxScreenRows = 288;
-// Fit's geometry, shared with ST_textRow: two rows cropped at each
+// Fit's geometry, shared with textRow: two rows cropped at each
 // end, and between them every eleventh row dropped, the first at
 // kFitFirstDrop - rows 9, 20, 31 ... 218. Where the drops fall is
 // chosen: Conrad stands on floors 72 rows apart and his head bobs a
@@ -51,7 +48,7 @@ static inline int fitPhase(int y) {
 // in cutscenes, and where they start in play (see buildFillTable).
 enum { kFillScreensTop = 12, kFillGameTop = 18 };
 
-struct SystemStub_STDL : SystemStub_Atari, STPalette {
+struct SystemStub_STDL : SystemStub_Atari {
 	STDL_Surface *_screen;
 	STDL_Colour _hwShown[16];  // what the registers were last given
 	int _srcW, _srcH;
@@ -90,27 +87,25 @@ struct SystemStub_STDL : SystemStub_Atari, STPalette {
 	int _mode;                 // the ScreenMode in effect
 	int _fillTop;              // Fill: first of the 224 rows shown now
 	int _fillTopGame;          // Fill: the row play starts from
-	virtual void setPalette(const uint8_t *pal, int n);
-	virtual void getPalette(uint8_t *pal, int n);
-	virtual void setPaletteEntry(int i, const Color *c);
-	virtual void getPaletteEntry(int i, Color *c);
 	virtual void copyRect(int x, int y, int w, int h, const uint8_t *buf, int pitch);
 	virtual void copyRectPlanar(int x, int y, int w, int h, const uint8_t *layer);
 	virtual void fadeScreen();
 	virtual void updateScreen(int shakeOffset);
 
+	virtual void reconvertScreen();
+	virtual int textRow(int y);
+	virtual void beamSync();
+	virtual uint32_t paletteHash() const;
+	virtual int diffRow(const uint8_t *layer, int y0) const;
+	virtual void dumpPage(const uint8_t *page, FILE *fp) const;
+
 	void writeHwPalette();
 	void setHwColours(const STDL_Colour *c);
 	void convertRegion(int x, int y, int w, int h, const uint8_t *buf, int pitch, bool useShadow);
-	void reconvertFromShadow();
 };
 
-static SystemStub_STDL *g_stub;
-
-SystemStub *SystemStub_STDL_create() {
-	g_stub = new SystemStub_STDL();
-	g_stpal = g_stub;
-	return g_stub;
+SystemStub_Atari *SystemStub_STDL_create() {
+	return new SystemStub_STDL();
 }
 
 // Layer rows onto a squashed screen: each line's screen offset from
@@ -198,7 +193,7 @@ void SystemStub_STDL::copyRectPlanar(int x, int y, int w, int h, const uint8_t *
 		// negotiable against frame pacing: skipping it when a
 		// scene runs late (tried Aug 2026) brought the tearing
 		// straight back. A cutscene's smaller pushes sync through
-		// ST_beamSync instead.
+		// beamSync instead.
 		//
 		// A new page's colours go in at the same VBL, border or
 		// not: staged before the wait, in the registers after it.
@@ -275,7 +270,6 @@ void SystemStub_STDL::copyRectPlanar(int x, int y, int w, int h, const uint8_t *
 }
 
 void SystemStub_STDL::init(const char *title, int w, int h, bool fullscreen, int widescreenMode, bool maximized, const ScalerParameters *scalerParameters, int outputRate) {
-	resetColours();
 	initMachine();
 	_dblBuf = g_options.double_buffer;
 	_dmgLo = kMaxScreenRows;
@@ -377,10 +371,7 @@ void SystemStub_STDL::setScreenSize(int w, int h) {
 // Fit most of it straddled a dropped one and came out ragged. The
 // shift is at most five rows and is applied in every mode, so a
 // screen looks the same whichever the player chose.
-int ST_textRow(int y) {
-	if (g_deep) {
-		return y;
-	}
+int SystemStub_STDL::textRow(int y) {
 	int best = y;
 	int bestDist = kFitRun;
 	for (int d = -(kFitRun / 2); d <= kFitRun / 2; ++d) {
@@ -567,42 +558,8 @@ int SystemStub_STDL::panScreen(int delta) {
 	return _fillTopGame;
 }
 
-void SystemStub_STDL::setPalette(const uint8_t *pal, int n) {
-	if (n > 256) {
-		n = 256;
-	}
-	for (int i = 0; i < n; ++i) {
-		_pal[i].r = pal[i * 3];
-		_pal[i].g = pal[i * 3 + 1];
-		_pal[i].b = pal[i * 3 + 2];
-	}
-	_palDirty = true;
-}
-
-void SystemStub_STDL::getPalette(uint8_t *pal, int n) {
-	if (n > 256) {
-		n = 256;
-	}
-	for (int i = 0; i < n; ++i) {
-		pal[i * 3] = _pal[i].r;
-		pal[i * 3 + 1] = _pal[i].g;
-		pal[i * 3 + 2] = _pal[i].b;
-	}
-}
-
-void SystemStub_STDL::setPaletteEntry(int i, const Color *c) {
-	if (_pal[i].r != c->r || _pal[i].g != c->g || _pal[i].b != c->b) {
-		_pal[i] = *c;
-		_palDirty = true;
-	}
-}
-
-void SystemStub_STDL::getPaletteEntry(int i, Color *c) {
-	*c = _pal[i];
-}
-
 // the registers' sixteen colours, and what they were given kept for
-// ST_hwPaletteHash
+// paletteHash
 void SystemStub_STDL::setHwColours(const STDL_Colour *c) {
 	STDL_SetColours(_screen, c, 0, 16);
 	memcpy(_hwShown, c, sizeof(_hwShown));
@@ -617,13 +574,10 @@ void SystemStub_STDL::writeHwPalette() {
 
 // the colours the screen shows, folded: with the pixel hash, the check
 // that a frame looks exactly as it did (see Cutscene::stStatsEnd)
-uint32_t ST_hwPaletteHash() {
-	if (g_deep) {
-		return ST_deepPaletteHash();
-	}
+uint32_t SystemStub_STDL::paletteHash() const {
 	uint32_t h = 0x811C9DC5;
 	for (int i = 0; i < 16; ++i) {
-		const STDL_Colour &c = g_stub->_hwShown[i];
+		const STDL_Colour &c = _hwShown[i];
 		h = ST_rol5(h) ^ (((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b);
 	}
 	return h;
@@ -632,27 +586,19 @@ uint32_t ST_hwPaletteHash() {
 // The frame hashes are of the layers and pages, so a box a push left
 // out changed none of them: this compares the screen itself with the
 // layer it was last pushed from, over the rows the mode displays.
-int ST_screenDiffRow(const uint8_t *layer, int y0) {
-	if (g_deep) {
-		return ST_deepDiffRow(layer, y0);
-	}
-	const SystemStub_STDL *s = g_stub;
-	const uint8_t *base = s->_screen->pixels + ((s->_xOffset >> 4) << 3);
+int SystemStub_STDL::diffRow(const uint8_t *layer, int y0) const {
+	const uint8_t *base = _screen->pixels + ((_xOffset >> 4) << 3);
 	for (int y = y0; y < kSTLayerH; ++y) {
-		if (!s->_yDrop[y] && memcmp(base + s->_yOff[y], layer + y * kSTRowBytes, kSTRowBytes) != 0) {
+		if (!_yDrop[y] && memcmp(base + _yOff[y], layer + y * kSTRowBytes, kSTRowBytes) != 0) {
 			return y;
 		}
 	}
 	return -1;
 }
 
-void ST_dumpPage(const uint8_t *page, FILE *fp) {
-	if (g_deep) {
-		ST_deepDumpFrame(fp);
-	} else {
-		fwrite(page, 1, kSTPlaneBytes, fp);
-		fwrite(ST_getRemap(), 1, 256, fp);
-	}
+void SystemStub_STDL::dumpPage(const uint8_t *page, FILE *fp) const {
+	fwrite(page, 1, kSTPlaneBytes, fp);
+	fwrite(_remap, 1, 256, fp);
 }
 
 // Chunky to planar by table: g_c2p[c] holds the four plane bits of
@@ -761,13 +707,8 @@ void SystemStub_STDL::convertRegion(int x, int y, int w, int h, const uint8_t *b
 	}
 }
 
-void ST_reconvertScreen() {
-	if (!g_deep) {
-		g_stub->reconvertFromShadow();
-	}
-}
-
-void SystemStub_STDL::reconvertFromShadow() {
+// from the title's chunky picture, the only one kept
+void SystemStub_STDL::reconvertScreen() {
 	if (_shadowValid) {
 		convertRegion(0, 0, _srcW, _srcH, _shadow, kMaxSrcW, false);
 	}
@@ -786,14 +727,10 @@ void SystemStub_STDL::copyRect(int x, int y, int w, int h, const uint8_t *buf, i
 
 // A cutscene push with a border open: a box over half the page races
 // the beam like a full copy. (A full one syncs in copyRectPlanar.)
-void ST_beamSync() {
-	if (!g_deep && g_stub->_ovscOpen && !g_stub->_dblBuf) {
+void SystemStub_STDL::beamSync() {
+	if (_ovscOpen && !_dblBuf) {
 		STDL_WaitVBL();
 	}
-}
-
-uint32_t ST_overscanMisses() {
-	return STDL_OverscanMisses();
 }
 
 void SystemStub_STDL::updateScreen(int shakeOffset) {

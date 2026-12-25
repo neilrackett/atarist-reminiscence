@@ -2,7 +2,7 @@
  * REminiscence - Flashback interpreter
  * Atari ST port Copyright (C) 2026 Neil Rackett
  *
- * The ST build on a TT or a Falcon ("deep"): the Amiga's own colours in
+ * The game on a TT or a Falcon ("deep"): the Amiga's own colours in
  * place of 16 chosen from them, on a 320x240 screen.
  *
  * Everything the game draws takes its colours from one bank of sixteen:
@@ -28,7 +28,6 @@
 
 #ifdef ATARIST
 
-#include <stdio.h>
 #include "video_st.h"
 #include "segcache_st.h"
 
@@ -42,7 +41,8 @@ extern bool g_deepDraw;
 enum {
 	kDeepRowBytes = 64,
 	kDeepPlaneBytes = kDeepRowBytes * kSTLayerH,
-	kDeepLayerSize = kSTLayerSize + kDeepPlaneBytes
+	kDeepLayerSize = kSTLayerSize + kDeepPlaneBytes,
+	kBakeMaxG = 8, kBakeMaxH = 160      // the largest sprite baked, in groups and rows
 };
 
 static inline int ST_layerBytes() {
@@ -59,6 +59,7 @@ static inline int deepBank(uint8_t v) {
 	return v >> 4;
 }
 
+void deepPoint(uint8_t *layer, int x, int y, uint8_t v, bool prio);
 void deepFillRect(uint8_t *layer, int x, int y, int w, int h, int bank);
 // ST_fillArea's run list
 void deepFillArea(uint8_t *layer, const int16_t *pts, int crx, int cry, int crw, int bank);
@@ -77,8 +78,8 @@ void deepBlit(uint8_t *layer, const uint16_t *planes, const uint16_t *mask, int 
 // which this then sets where the sprite is, for one that claims it (what
 // kept it out has the plane set already)
 void deepMark(uint8_t *layer, const uint16_t *mask, int groups, int rows, int x, int y);
-// boxes of whole groups, layer to layer
-void deepCopyRows(uint8_t *dst, const uint8_t *src, int g, int y, int groups, int h);
+// a box of whole groups, planes and bank, layer to layer
+void deepCopyBox(uint8_t *dst, const uint8_t *src, int g, int y, int groups, int rows);
 void deepClear(uint8_t *layer, int y0, int y1, int bank);
 
 // The cutscene polygon cache's drawing (video_st.cpp), planes and bank in
@@ -99,18 +100,10 @@ void deepPush(uint8_t *dst, int stride, int second, const uint8_t *layer, int g,
 void deepPageRows(uint8_t *dst, const uint8_t *src, int stride, int second, int groups, int rows);
 
 // The screen (systemstub_deep.cpp)
-struct STPalette;
-// the map for the colours in force (STPalette::buildRemap)
-void ST_deepRemap(STPalette *p);
-// where a room's palettes put each logical entry among the Amiga's 32
-// (ST_setAmigaColourMap); null for the title's own
-void ST_deepSlots(const uint8_t *amiga256);
 // which half of the object palette the monsters' eight entries are
 void ST_deepMonster(int half);
-uint32_t ST_deepPaletteHash();
-int ST_deepDiffRow(const uint8_t *layer, int y0);
-void ST_deepScreenTimes(uint32_t *flipMs);
-void ST_deepDumpFrame(FILE *fp);
+// the milliseconds spent in Flip since this was last asked
+uint32_t ST_deepFlipMs();
 
 #endif // ATARIST
 

@@ -2,7 +2,7 @@
  * REminiscence - Flashback interpreter
  * Atari ST port Copyright (C) 2026 Neil Rackett
  *
- * The ST build's screen on a TT or a Falcon (deep_st.h): the planar
+ * The game's screen on a TT or a Falcon (deep_st.h): the planar
  * layer on STDL's responsive screen, 320x240 in 8 interleaved planes,
  * every one of its 224 rows shown.
  *
@@ -26,84 +26,81 @@ extern "C" {
 
 #include "systemstub_atari.h"
 #include "util.h"
-#include "st_palette.h"
 #include "deep_st.h"
 
 enum {
 	kW = 320,
 	kH = 240,
-	kPicH = 224,
-	kTop = (kH - kPicH) / 2,
-	kBands = kPicH / 8,
+	kTop = (kH - kSTLayerH) / 2,
+	kBands = kSTBlockRows,
 	kPages = 3,
 	kBase = 64,                // the picture's first register
 	kColours = 64
 };
 
-struct SystemStub_Deep : SystemStub_Atari, STPalette {
+struct SystemStub_Deep : SystemStub_Atari {
 	STDL_Surface *_screen;
 	int _stride, _second;      // a row to the next, and to its other line (a TT)
 	uint8_t *_page[kPages];
 	int _pages, _cur;
 	const uint8_t *_shownPage;
+	uint32_t _new[kBands];     // written on the page drawn on since the last flip
 	uint32_t _owe[kPages][kBands];
 	uint32_t _ones[kPages][kBands];    // where plane 6 has been set
 	bool _pushed;
-	bool _tt;
 	int _srcW, _srcH, _xg;     // the picture's size, and its first group
 	uint8_t *_shadow;          // the title's last chunky picture
 	bool _shadowValid;
 	STDL_Colour _hwShown[kColours];
-	bool _hwKnown;
 	// which bank each slot of sixteen is in, in play and on the title,
 	// and which slot's entries a bank's registers show
 	uint8_t _bankOf[16];
 	uint8_t _slotOf[4];
-	uint8_t _monster;
-	bool _slotsMoved, _cutMap;
+	uint8_t _monster;          // which half of the object bank the monsters' eight are
 	uint32_t _flipMs;
 
 	virtual void init(const char *title, int w, int h, bool fullscreen, int widescreenMode, bool maximized, const ScalerParameters *scalerParameters, int outputRate);
 	virtual void destroy();
 	virtual void setScreenSize(int w, int h);
-	virtual int setScreenMode(int mode) { return mode; }
-	virtual int panScreen(int delta) { return -1; }
-	virtual void useFillWindow(bool game) {}
-	virtual void setPalette(const uint8_t *pal, int n);
-	virtual void getPalette(uint8_t *pal, int n);
-	virtual void setPaletteEntry(int i, const Color *c);
-	virtual void getPaletteEntry(int i, Color *c);
 	virtual void copyRect(int x, int y, int w, int h, const uint8_t *buf, int pitch);
 	virtual void copyRectPlanar(int x, int y, int w, int h, const uint8_t *layer);
 	virtual void fadeScreen();
 	virtual void updateScreen(int shakeOffset);
+	virtual void buildRemap();
+	virtual void setAmigaMap(const uint8_t *map256);
+	virtual uint32_t paletteHash() const;
+	virtual int diffRow(const uint8_t *layer, int y0) const;
+	virtual void dumpPage(const uint8_t *page, FILE *fp) const;
 
 	uint8_t *at(const uint8_t *page, int y, int g) const {
 		return (uint8_t *)page + (kTop + y) * _stride + g * 16;
 	}
 	void clearScreen();
 	void titleSlots();
-	void remapNow();
 	void sendColours(int step);
-	void pushed(int b0, int b1, uint32_t m);
-	void setOnes(int p, int band, uint32_t m);
+	void setOnes(int band, uint32_t m);
+	void copyBands(int b0, int b1, uint32_t m);
 	void catchUp();
 	void learnPages();
 };
 
 static SystemStub_Deep *g_stub;
 
-SystemStub *SystemStub_Deep_create() {
+SystemStub_Atari *SystemStub_Deep_create() {
 	g_stub = new SystemStub_Deep();
-	g_stpal = g_stub;
 	return g_stub;
 }
 
 void SystemStub_Deep::init(const char *title, int w, int h, bool fullscreen, int widescreenMode, bool maximized, const ScalerParameters *scalerParameters, int outputRate) {
-	resetColours();
+	// What an ST's screen or its sound make a setting of: here every row
+	// is shown and the colours are the Amiga's. 12517Hz, whose mixing a
+	// 68030 hardly feels; a Falcon is said to have no 6258Hz at all: that
+	// setting is its pause.
+	g_options.screen = kScreenFull;
+	g_options.palette_custom = false;
+	g_options.sound_quality = kSoundHigh;
 	initMachine();
 	logMachine();
-	_tt = STDL_GetMachineInfo()->is_tt;
 	STDL_UseResponsive(STDL_RESPONSIVE_COLOUR | STDL_RESPONSIVE_HEIGHT | STDL_RESPONSIVE_PIXELS);
 	const bool three = g_options.screen_pages != 2;
 	_screen = STDL_SetVideoMode(kW, kH, 8, three ? (STDL_DOUBLEBUF | STDL_TRIPLEBUF) : STDL_DOUBLEBUF);
@@ -114,15 +111,15 @@ void SystemStub_Deep::init(const char *title, int w, int h, bool fullscreen, int
 	_stride = _screen->stride;
 	_second = (_stride == 2 * kW) ? _stride / 2 : 0;
 	learnPages();
-	info("Screen: %s, %d bytes a line, %d pages%s", _tt ? "TT Low" : "Falcon, 8 bits", _second ? _stride / 2 : _stride,
+	info("Screen: %s, %d bytes a line, %d pages%s", STDL_GetMachineInfo()->is_tt ? "TT Low" : "Falcon, 8 bits", _second ? _stride / 2 : _stride,
 		_pages, _second ? ", rows doubled" : "");
 	_shadow = 0;
 	_shadowValid = false;
-	_hwKnown = false;
+	memset(_hwShown, 0, sizeof(_hwShown));
+	STDL_SetColours(_screen, _hwShown, kBase, kColours);
 	_monster = 0;
 	_flipMs = 0;
 	_srcW = _srcH = 0;
-	_cutMap = false;
 	titleSlots();
 	setScreenSize(w, h);
 	initJoystick();
@@ -152,6 +149,7 @@ void SystemStub_Deep::learnPages() {
 	while (_page[_cur] != _screen->pixels) {
 		++_cur;
 	}
+	memset(_new, 0, sizeof(_new));
 	memset(_owe, 0, sizeof(_owe));
 	memset(_ones, 0, sizeof(_ones));
 	_pushed = false;
@@ -166,7 +164,7 @@ void SystemStub_Deep::setScreenSize(int w, int h) {
 		_shadow = 0;
 	}
 	if (w == kW) {
-		_shadow = (uint8_t *)Malloc(kW * kPicH);
+		_shadow = (uint8_t *)Malloc(kW * kSTLayerH);
 	}
 	_srcW = w;
 	_srcH = h;
@@ -179,6 +177,7 @@ void SystemStub_Deep::clearScreen() {
 	for (int p = 0; p < _pages; ++p) {
 		memset(_page[p], 0, _stride * kH);
 	}
+	memset(_new, 0, sizeof(_new));
 	memset(_owe, 0, sizeof(_owe));
 	memset(_ones, 0, sizeof(_ones));
 	_pushed = false;
@@ -199,53 +198,45 @@ void SystemStub_Deep::titleSlots() {
 	_slotOf[1] = 1;
 	_slotOf[2] = 1;
 	_slotOf[3] = kSlotText;
-	_slotsMoved = true;
+	_remapStale = true;
 	_palDirty = true;
 }
 
 // A room's: which slots hold the background palette and which the object
 // one (Video::AMIGA_setLevelPalettes). A slot that is neither has the
 // third bank, which is level 2's second object palette's.
-void ST_deepSlots(const uint8_t *amiga) {
-	SystemStub_Deep *s = g_stub;
+void SystemStub_Deep::setAmigaMap(const uint8_t *amiga) {
+	STPalette::setAmigaMap(amiga);
+	titleSlots();
 	if (!amiga) {
-		s->titleSlots();
 		return;
 	}
-	uint8_t was[16];
-	memcpy(was, s->_bankOf, 16);
-	s->titleSlots();
 	for (int i = 0; i < 16; ++i) {
 		if (amiga[i * 16] != 0xFF) {
-			s->_bankOf[i] = amiga[i * 16] >> 4;
+			_bankOf[i] = amiga[i * 16] >> 4;
 		} else if (i == 1) {
-			s->_bankOf[i] = 2;
+			_bankOf[i] = 2;
 		}
 	}
-	s->_slotOf[1] = 4;                         // Conrad's
-	s->_slotOf[2] = 1;
+	_slotOf[1] = 4;                            // Conrad's
 }
 
 void ST_deepMonster(int half) {
 	if (g_stub->_monster != half) {
 		g_stub->_monster = (uint8_t)half;
-		g_stub->_slotsMoved = true;
+		g_stub->_remapStale = true;
 	}
 	g_stub->_palDirty = true;
 }
 
-void ST_deepRemap(STPalette *p) {
-	g_stub->remapNow();
-}
-
-void SystemStub_Deep::remapNow() {
+void SystemStub_Deep::buildRemap() {
+	_palDirty = false;
 	_hwDirty = true;                       // the colours may have moved
-	const bool cut = ST_cutscenePalMode();
-	if (!_slotsMoved && cut == _cutMap && !_remapStale) {
+	if (!_remapStale) {
 		return;
 	}
 	uint8_t map[256];
-	if (cut) {
+	if (ST_cutscenePalMode()) {
 		// a cutscene's two banks, its text's and the one after: the bank
 		// is the slot's low bits, so that a shadow's OR on the logical
 		// colour is one on the bank
@@ -260,13 +251,7 @@ void SystemStub_Deep::remapNow() {
 			map[kSlotMonster * 16 + i] = (uint8_t)(16 + _monster * 8 + i);
 		}
 	}
-	_slotsMoved = false;
-	_cutMap = cut;
-	_remapStale = false;
-	if (memcmp(map, _remap, sizeof(map)) != 0) {
-		memcpy(_remap, map, sizeof(map));
-		ST_remapMoved();
-	}
+	applyRemap(map);
 }
 
 // The picture's colours at step eighths, staged so that they go up with
@@ -281,11 +266,10 @@ void SystemStub_Deep::sendColours(int step) {
 			const uint8_t cr = (uint8_t)(s->r * step >> 3);
 			const uint8_t cg = (uint8_t)(s->g * step >> 3);
 			const uint8_t cb = (uint8_t)(s->b * step >> 3);
-			if (cr != h->r || cg != h->g || cb != h->b || !_hwKnown) {
+			if (cr != h->r || cg != h->g || cb != h->b) {
 				h->r = cr;
 				h->g = cg;
 				h->b = cb;
-				h->unused = 0;
 				if (hi < 0) {
 					lo = k;
 				}
@@ -293,38 +277,9 @@ void SystemStub_Deep::sendColours(int step) {
 			}
 		}
 	}
-	_hwKnown = true;
 	if (hi >= 0) {
 		STDL_SetColours(_screen, _hwShown + lo, kBase + lo, hi - lo + 1);
 	}
-}
-
-void SystemStub_Deep::setPalette(const uint8_t *pal, int n) {
-	for (int i = 0; i < n && i < 256; ++i, pal += 3) {
-		_pal[i].r = pal[0];
-		_pal[i].g = pal[1];
-		_pal[i].b = pal[2];
-	}
-	_palDirty = true;
-}
-
-void SystemStub_Deep::getPalette(uint8_t *pal, int n) {
-	for (int i = 0; i < n && i < 256; ++i, pal += 3) {
-		pal[0] = _pal[i].r;
-		pal[1] = _pal[i].g;
-		pal[2] = _pal[i].b;
-	}
-}
-
-void SystemStub_Deep::setPaletteEntry(int i, const Color *c) {
-	if (_pal[i].r != c->r || _pal[i].g != c->g || _pal[i].b != c->b) {
-		_pal[i] = *c;
-		_palDirty = true;
-	}
-}
-
-void SystemStub_Deep::getPaletteEntry(int i, Color *c) {
-	*c = _pal[i];
 }
 
 // --- pages --------------------------------------------------------------
@@ -349,12 +304,13 @@ static inline bool nextRun(uint32_t &m, int *g, int *n) {
 	return true;
 }
 
-void SystemStub_Deep::setOnes(int p, int band, uint32_t m) {
+// Plane 6 in groups m of a band of the page drawn on, not set there yet
+void SystemStub_Deep::setOnes(int band, uint32_t m) {
 	for (int g = 0; g < kW / 16; ++g) {
 		if (!(m & (1UL << g))) {
 			continue;
 		}
-		uint8_t *d = at(_page[p], band * 8, g) + 12;
+		uint8_t *d = at(_page[_cur], band * 8, g) + 12;
 		for (int r = 0; r < 8; ++r, d += _stride) {
 			*(uint32_t *)d = 0xFFFF0000u;
 			if (_second) {
@@ -362,49 +318,46 @@ void SystemStub_Deep::setOnes(int p, int band, uint32_t m) {
 			}
 		}
 	}
-	_ones[p][band] |= m;
+	_ones[_cur][band] |= m;
 }
 
-// groups m of bands [b0, b1) have been written on the page drawn on
-void SystemStub_Deep::pushed(int b0, int b1, uint32_t m) {
-	for (int b = b0; b < b1; ++b) {
-		for (int p = 0; p < _pages; ++p) {
-			_owe[p][b] |= m;
-		}
-		_owe[_cur][b] &= ~m;
-		const uint32_t need = m & ~_ones[_cur][b];
-		if (need) {
-			setOnes(_cur, b, need);
-		}
+// groups m of bands [b0, b1), from the page on show
+void SystemStub_Deep::copyBands(int b0, int b1, uint32_t m) {
+	for (int g = 0, n = 0; nextRun(m, &g, &n); ) {
+		deepPageRows(at(_page[_cur], b0 * 8, g), at(_shownPage, b0 * 8, g), _stride, _second, n, (b1 - b0) * 8);
 	}
-	_pushed = true;
 }
 
-// The page drawn on made whole: what it owes, from the page on show,
-// bands that owe the same together
+// The page drawn on made whole: what has been written on it is owed to the
+// others, and what it owes comes from the page on show, bands that owe the
+// same together
 void SystemStub_Deep::catchUp() {
 	uint32_t *owe = _owe[_cur];
-	for (int b = 0; b < kBands; ) {
-		const uint32_t m = owe[b];
-		if (m == 0) {
-			++b;
-			continue;
-		}
-		int e = b;
-		do {
-			owe[e] = 0;
-			const uint32_t need = m & ~_ones[_cur][e];
-			if (need) {
-				setOnes(_cur, e, need);
+	// two pages have one other, told twice
+	uint32_t *next = _owe[(_cur + 1) % _pages], *last = _owe[(_cur + _pages - 1) % _pages];
+	uint32_t run = 0;                      // what the bands from b0 owe
+	int b0 = 0;
+	for (int b = 0; b < kBands; ++b) {
+		const uint32_t m = _new[b];
+		uint32_t o = owe[b];
+		if (m | o) {
+			_new[b] = 0;
+			next[b] |= m;
+			last[b] |= m;
+			owe[b] = 0;
+			const uint32_t bare = (m | o) & ~_ones[_cur][b];
+			if (bare) {
+				setOnes(b, bare);
 			}
-			++e;
-		} while (e < kBands && owe[e] == m);
-		uint32_t k = m;
-		for (int g = 0, n = 0; nextRun(k, &g, &n); ) {
-			deepPageRows(at(_page[_cur], b * 8, g), at(_shownPage, b * 8, g), _stride, _second, n, (e - b) * 8);
+			o &= ~m;
 		}
-		b = e;
+		if (o != run) {
+			copyBands(b0, b, run);
+			run = o;
+			b0 = b;
+		}
 	}
+	copyBands(b0, kBands, run);
 }
 
 void SystemStub_Deep::copyRectPlanar(int x, int y, int w, int h, const uint8_t *layer) {
@@ -426,7 +379,11 @@ void SystemStub_Deep::copyRectPlanar(int x, int y, int w, int h, const uint8_t *
 		return;
 	}
 	deepPush(at(_page[_cur], b0 * 8, _xg + g0), _stride, _second, layer, g0, b0 * 8, g1 - g0, (b1 - b0) * 8);
-	pushed(b0, b1, ((1UL << (g1 - g0)) - 1) << (_xg + g0));
+	const uint32_t m = ((1UL << (g1 - g0)) - 1) << (_xg + g0);
+	for (int b = b0; b < b1; ++b) {
+		_new[b] |= m;
+	}
+	_pushed = true;
 }
 
 // The title and the splash: chunky pictures, 320 wide. A group the same
@@ -464,25 +421,28 @@ void SystemStub_Deep::copyRect(int x, int y, int w, int h, const uint8_t *buf, i
 				sh[3] = s[3];
 				sh += 4;
 			}
-			uint16_t pl[6];
-			memset(pl, 0, sizeof(pl));
+			// two planes a long, a pixel's two bits shifted in at the
+			// bottom of its words
+			static const uint32_t kBits[4] = { 0, 0x10000, 1, 0x10001 };
 			const uint8_t *c = (const uint8_t *)s;
-			for (uint16_t bit = 0x8000; bit; bit >>= 1) {
+			uint32_t p01 = 0, p23 = 0, bank = 0;
+			for (int n = 16; --n >= 0; ) {
 				const uint8_t v = _remap[*c++];
-				for (int k = 0; k < 6; ++k) {
-					if (v & (1 << k)) {
-						pl[k] |= bit;
-					}
-				}
+				p01 = (p01 << 1) | kBits[v & 3];
+				p23 = (p23 << 1) | kBits[(v >> 2) & 3];
+				bank = (bank << 1) | kBits[v >> 4];
 			}
-			memcpy(d, pl, sizeof(pl));
-			if (_second) {
-				memcpy(d + _second, pl, sizeof(pl));
+			uint32_t *o = (uint32_t *)d;
+			for (int n = _second ? 2 : 1; --n >= 0; o += _second / 4) {
+				o[0] = p01;
+				o[1] = p23;
+				o[2] = bank;
 			}
 			m |= 1UL << (_xg + g);
 		}
 		if (m) {
-			pushed(j >> 3, (j >> 3) + 1, m);
+			_new[j >> 3] |= m;
+			_pushed = true;
 		}
 	}
 	if (full) {
@@ -523,24 +483,23 @@ void SystemStub_Deep::fadeScreen() {
 
 // --- checks -------------------------------------------------------------
 
-uint32_t ST_deepPaletteHash() {
+uint32_t SystemStub_Deep::paletteHash() const {
 	uint32_t h = 0x811C9DC5;
 	for (int i = 0; i < kColours; ++i) {
-		const STDL_Colour &c = g_stub->_hwShown[i];
+		const STDL_Colour &c = _hwShown[i];
 		h = h * 33 + (((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | c.b);
 	}
 	return h;
 }
 
-// the page on show against the layer (ST_screenDiffRow)
-int ST_deepDiffRow(const uint8_t *layer, int y0) {
-	const SystemStub_Deep *s = g_stub;
+// the page on show against the layer
+int SystemStub_Deep::diffRow(const uint8_t *layer, int y0) const {
 	for (int y = y0; y < kSTLayerH; ++y) {
-		const uint32_t *d = (const uint32_t *)s->at(s->_shownPage, y, s->_xg);
+		const uint32_t *d = (const uint32_t *)at(_shownPage, y, _xg);
 		const uint32_t *p = (const uint32_t *)(layer + y * kSTRowBytes);
 		const uint32_t *b = deepPtr((uint8_t *)layer, 0, y);
-		for (int line = 0; line <= (s->_second ? 1 : 0); ++line) {
-			const uint32_t *e = (const uint32_t *)((const uint8_t *)d + line * s->_second);
+		for (int line = 0; line <= (_second ? 1 : 0); ++line) {
+			const uint32_t *e = (const uint32_t *)((const uint8_t *)d + line * _second);
 			for (int g = 0; g < 16; ++g, e += 4) {
 				if (e[0] != p[g * 2] || e[1] != p[g * 2 + 1] || e[2] != b[g] || e[3] != 0xFFFF0000u) {
 					return y;
@@ -551,24 +510,24 @@ int ST_deepDiffRow(const uint8_t *layer, int y0) {
 	return -1;
 }
 
-void ST_deepScreenTimes(uint32_t *flipMs) {
-	*flipMs = g_stub->_flipMs;
+uint32_t ST_deepFlipMs() {
+	const uint32_t ms = g_stub->_flipMs;
 	g_stub->_flipMs = 0;
+	return ms;
 }
 
 // replay_dump: the page on show, 240 rows of 8 planes, and the 256
 // registers' colours
-void ST_deepDumpFrame(FILE *fp) {
-	const SystemStub_Deep *s = g_stub;
+void SystemStub_Deep::dumpPage(const uint8_t *page, FILE *fp) const {
 	for (int y = 0; y < kH; ++y) {
-		fwrite(s->_shownPage + y * s->_stride, 1, kW, fp);
+		fwrite(_shownPage + y * _stride, 1, kW, fp);
 	}
 	uint8_t rgb[256][3];
 	memset(rgb, 0, sizeof(rgb));
 	for (int i = 0; i < kColours; ++i) {
-		rgb[kBase + i][0] = s->_hwShown[i].r;
-		rgb[kBase + i][1] = s->_hwShown[i].g;
-		rgb[kBase + i][2] = s->_hwShown[i].b;
+		rgb[kBase + i][0] = _hwShown[i].r;
+		rgb[kBase + i][1] = _hwShown[i].g;
+		rgb[kBase + i][2] = _hwShown[i].b;
 	}
 	fwrite(rgb, 1, sizeof(rgb), fp);
 }

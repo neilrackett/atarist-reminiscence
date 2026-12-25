@@ -40,7 +40,7 @@ extern "C" {
 // with their phase. No 64-entry ceiling, and nothing to collide on.
 
 enum {
-	kMaxW = 128, kMaxH = 160, kMaxG = kMaxW / 16,
+	kMaxG = kBakeMaxG, kMaxW = kMaxG * 16, kMaxH = kBakeMaxH,
 	kSegs = 4,
 	kTagPhaseShift = 2,             // tag: token << 8 | phase << 2 | colmajor | xflip
 	kTagPhaseMask = 15 << kTagPhaseShift
@@ -205,16 +205,26 @@ static bool ringOpen() {
 	}
 	g_tried = true;
 	const long largestK = ST_freeK();
-	enum { kReserveK = 320, kMinK = 96, kMaxK = 1024, kKeepK = 128, kRoomsFirstK = 512 };
+	enum { kReserveK = 320, kMinK = 96, kMaxK = 1024, kKeepK = 128 };
 	// Room for a few rooms in the room cache as well, beyond its own
-	// spare (see kSTRoomSlotsKept), where that still leaves a ring of
-	// 512K: a revisit's 65ms against a decode's 250-500ms is worth
-	// more than a big ring's last few hundred K. Below that the ring
-	// comes first, as before: on 2.5MB it would shrink to its 96K
-	// minimum and every frame paid more (+7.7% in level 4 and 5's
-	// replays) for a revisit or two.
-	long ringK = largestK - (kSTRoomCacheSpareK + kSTRoomSlotsKept * ((kSTLayerSize >> 10) + 1));
-	if (ringK < kRoomsFirstK || (g_options.ab & kAbRingFirst)) {
+	// spare (see kSTRoomSlotsKept), or for as many of them as still leave
+	// a ring of 384K: a revisit's 65ms against a decode's 250-500ms is
+	// worth more than a big ring's last few hundred K. A Mega STE whose
+	// drivers left it 1000K played the ten replays as fast with a 400K
+	// ring as with 650, and levels 3 and 6 3-6% faster for their rooms.
+	// Below that the ring comes first: on 2.5MB it would shrink to its 96K
+	// minimum and every frame paid more (+7.7% in level 4 and 5's replays)
+	// for a revisit or two. A TT or a Falcon makes no copies shifted to a
+	// phase, so a smaller one does there.
+	const long roomsFirstK = g_deep ? 160 : 384;
+	const long slotK = (ST_layerBytes() >> 10) + 1;
+	long ringK = 0;
+	if (!(g_options.ab & kAbRingFirst)) {
+		for (int n = kSTRoomSlotsKept; n > 0 && ringK < roomsFirstK; --n) {
+			ringK = largestK - (kSTRoomCacheSpareK + n * slotK);
+		}
+	}
+	if (ringK < roomsFirstK) {
 		ringK = largestK - kReserveK;
 	}
 	if (ringK < kMinK) {

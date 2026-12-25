@@ -204,9 +204,10 @@ void Video::ST_restoreBlocks(const uint16_t *blk, const uint16_t *prio) {
 			int i, groups;
 			while (nextRun(mm, &i, &groups)) {
 				const int off = yy * kSTRowBytes + i * 8;
-				restorePlanes(_frontLayer + off, _backLayer + off, groups, lines);
 				if (g_deep) {
-					deepCopyRows(_frontLayer, _backLayer, i, yy, groups, lines);
+					deepCopyBox(_frontLayer, _backLayer, i, yy, groups, lines);
+				} else {
+					restorePlanes(_frontLayer + off, _backLayer + off, groups, lines);
 				}
 			}
 		}
@@ -1536,7 +1537,8 @@ static inline __attribute__((always_inline)) const uint8_t *ST_tileCells(int n, 
 static void ST_decodeLevTiles(uint8_t *dst, const uint8_t *src, int offset10, int offset12, bool sgdBuf) {
 	const uint8_t *remap = ST_getRemap();
 	// a TT's or a Falcon's bank planes start clear, the background's
-	// palette, and few tiles are any other's: until one is, nothing to do
+	// palette, and few tiles are any other's: until one is, nothing to
+	// do. An ST's colours are all in bank 0, so there none ever is.
 	bool banked = false;
 	if (offset10 != 0) {
 		const uint8_t *a0 = src + offset10;
@@ -1553,9 +1555,10 @@ static void ST_decodeLevTiles(uint8_t *dst, const uint8_t *src, int offset10, in
 					}
 					const uint8_t *cells = ST_tileCells(d0, (uint8_t)(mask | ((d3 >> 11) & 3)));
 					placeTile8OpaqueAsm(planes + ((c >> 1) << 3) + (c & 1), prio + c, cells, (mask & 0x80) ? 0xFF : 0);
-					if (g_deep && (banked || deepBank(remap[mask]))) {
+					const int bank = deepBank(remap[mask]);
+					if (bank || banked) {
 						banked = true;
-						deepTile(dst, c, y, cells, deepBank(remap[mask]));
+						deepTile(dst, c, y, cells, bank);
 					}
 				}
 			}
@@ -1584,9 +1587,10 @@ static void ST_decodeLevTiles(uint8_t *dst, const uint8_t *src, int offset10, in
 					}
 					const uint8_t *cells = ST_tileCells(d0, (uint8_t)(mask | ((d3 >> 11) & 3) | 4));
 					placeTile8Asm(planes + ((c >> 1) << 3) + (c & 1), prio + c, cells, (mask & 0x80) ? 0xFF : 0);
-					if (g_deep && (banked || deepBank(remap[mask]))) {
+					const int bank = deepBank(remap[mask]);
+					if (bank || banked) {
 						banked = true;
-						deepTile(dst, c, y, cells, deepBank(remap[mask]));
+						deepTile(dst, c, y, cells, bank);
 					}
 				}
 			}
@@ -1595,9 +1599,9 @@ static void ST_decodeLevTiles(uint8_t *dst, const uint8_t *src, int offset10, in
 }
 #endif
 
+#ifndef ATARIST
 typedef void (*DrawTileProc)(uint8_t *dst, int x, int y, const uint8_t *src, int pal, const bool xflip, const bool yflip, int colorKey);
 
-#ifndef ATARIST
 static void decodeLevHelper(uint8_t *dst, const uint8_t *src, int offset10, int offset12, const uint8_t *a5, bool sgdBuf, DrawTileProc drawTile, uint16_t (*read16)(const void *)) {
 	if (offset10 != 0) {
 		const uint8_t *a0 = src + offset10;
@@ -2220,9 +2224,6 @@ void Video::drawSpriteSub4(const uint8_t *src, uint8_t *dst, int pitch, int h, i
 	}
 }
 
-#endif
-
-#ifndef ATARIST
 void Video::drawSpriteSub5(const uint8_t *src, uint8_t *dst, int pitch, int h, int w, uint8_t colMask) {
 	debug(DBG_VIDEO, "Video::drawSpriteSub5(0x%X, 0x%X, 0x%X, 0x%X)", pitch, w, h, colMask);
 	while (h--) {

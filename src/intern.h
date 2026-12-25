@@ -217,7 +217,7 @@ enum {
 	kAbCutSkipBursts = 1 << 20,    // late cutscene frames skipped up to three in a row, not spread out
 	kAbCutSmallArenas = 1 << 21,   // a 4MB machine's cutscene caches at the 2.5MB sizes
 	kAbCutNoBand = 1 << 22,        // cutscene pages untracked: every copy, clear and push the whole page
-	kAbNoDeep = 1 << 25            // the ST build in 16 colours on a TT or a Falcon too
+	kAbNoDeep = 1 << 25            // 16 colours and an ST's screen on a TT or a Falcon too
 };
 
 // ST port: the four screen modes, in the order the menu cycles them

@@ -36,7 +36,15 @@ struct STPalette {
 	void quantiseClusters(uint16_t *col, uint16_t *cnt, int n, uint8_t *alias, uint8_t *slotOf, bool perceptual);
 	bool _hwDirty;          // hardware registers need reprogramming
 	int _fade;              // 256 = full brightness (uniform scale)
-	void buildRemap();
+	// The map for the colours in force. An ST's: 16 colours chosen from
+	// the 256. A TT or a Falcon has its own.
+	virtual void buildRemap();
+	// _remap has moved colours to other slots: what the screen holds was
+	// converted with the old one
+	virtual void reconvertScreen() {}
+	// which of the Amiga's 32 colours each logical entry is
+	// (ST_setAmigaColourMap); null, the title's own
+	virtual void setAmigaMap(const uint8_t *map256);
 	void applyRemap(const uint8_t *newRemap);
 	int customSlotFor(int i);
 	// palette_custom: the room's own 16 colours, used in place of the
@@ -58,18 +66,11 @@ struct STPalette {
 
 // the one the game's ST_ palette calls (video_st.h) act on
 extern STPalette *g_stpal;
-// _remap has been changed outside st_palette.cpp
-void ST_remapMoved();
 
 // custom palettes and Ctrl+P's dump (palette_st.cpp), and the replay's
 // frame dump
 void ST_setCustomPalette(const Color *cols, const uint8_t *map32);
 void ST_getHwColours(Color *cols);
 void ST_getAmigaColours(Color *cols, uint8_t *slots, bool *have);
-
-// a new map moved colours to other slots: what the screen holds was
-// converted with the old one, so the title's shadow frame is converted
-// again (systemstub_stdl.cpp)
-void ST_reconvertScreen();
 
 #endif // ST_PALETTE_H__

@@ -61,10 +61,6 @@ uint16_t ST_remapGen() {
 	return g_remapGen;
 }
 
-void ST_remapMoved() {
-	++g_remapGen;
-}
-
 // The game's mapping is put aside while a cutscene has the slots and
 // restored afterwards: cutscenes only write logical entries 0xC0 and
 // up, so the room's mapping is still right when they finish, and
@@ -813,9 +809,6 @@ void ST_cutscenePalLock(int part) {
 }
 
 void ST_cutscenePalUnlock() {
-	if (g_deep) {
-		return;
-	}
 	g_stpal->_palLocked = false;
 	g_stpal->_cutPending = false;
 	g_stpal->_remapStale = true;
@@ -898,10 +891,6 @@ int STPalette::customSlotFor(int i) {
 // pair until 16 remain.
 void STPalette::buildRemap() {
 	_palDirty = false;
-	if (g_deep) {
-		ST_deepRemap(this);
-		return;
-	}
 
 	// Locked cutscene mapping: the logical->slot assignment is fixed
 	// for the scene, so a palette change is just a refresh of the 16
@@ -1128,18 +1117,11 @@ void STPalette::applyRemap(const uint8_t *newRemap) {
 	if (memcmp(newRemap, _remap, sizeof(_remap)) != 0) {
 		memcpy(_remap, newRemap, sizeof(_remap));
 		++g_remapGen;
-#ifdef ATARIST
-		// stale planar data on screen uses the old mapping:
-		// re-run the conversion from the shadow frame
-		ST_reconvertScreen();
-#endif
+		reconvertScreen();
 	}
 }
 
 void ST_setCustomPalette(const Color *cols, const uint8_t *map32) {
-	if (g_deep) {
-		return;                         // sixteen colours of a player's: an ST's
-	}
 	STPalette *s = g_stpal;
 	s->_customPal = (cols != 0);
 	if (cols) {
@@ -1159,15 +1141,15 @@ void ST_setCustomPalette(const Color *cols, const uint8_t *map32) {
 }
 
 void ST_setAmigaColourMap(const uint8_t *map256) {
-	if (g_deep) {
-		ST_deepSlots(map256);
-	}
-	STPalette *s = g_stpal;
-	if (memcmp(s->_amigaIdx, map256, sizeof(s->_amigaIdx)) != 0) {
-		memcpy(s->_amigaIdx, map256, sizeof(s->_amigaIdx));
-		if (s->_customPal) {
-			s->_remapStale = true;
-			s->_palDirty = true;
+	g_stpal->setAmigaMap(map256);
+}
+
+void STPalette::setAmigaMap(const uint8_t *map256) {
+	if (map256 && memcmp(_amigaIdx, map256, sizeof(_amigaIdx)) != 0) {
+		memcpy(_amigaIdx, map256, sizeof(_amigaIdx));
+		if (_customPal) {
+			_remapStale = true;
+			_palDirty = true;
 		}
 	}
 }
@@ -1197,9 +1179,6 @@ void ST_setColourWeights(const uint16_t *w) {
 	// or the same colours under one, would otherwise pause ~620ms on
 	// its way in rather than take the patch path.
 	STPalette *s = g_stpal;
-	if (g_deep) {
-		return;
-	}
 	if ((w != 0) != s->_haveColW) {
 		s->_remapStale = true;
 		s->_palDirty = true;

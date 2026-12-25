@@ -398,11 +398,11 @@ static void stSplashChunky(Game *g) {
 }
 
 static void ST_splash(Game *g) {
-	const bool planar = !g_deep;
-	if (planar) {
+	if (g_deep) {
+		stSplashChunky(g);
+	} else {
 		stSplashPlanar();
-	} else
-	stSplashChunky(g);
+	}
 
 	// The global sprites load behind the splash rather than after the
 	// intro, where they were a black screen before the title: Conrad's
@@ -414,7 +414,6 @@ static void ST_splash(Game *g) {
 	if (left > 0) {
 		g->_stub->sleep(left);
 	}
-	if (!planar)
 	g->_stub->setScreenSize(g->_vid._w, g->_vid._h);
 	memset(g->_vid._frontLayer, 0, g->_vid._layerSize);
 	g->_vid.fullRefresh();
@@ -756,9 +755,7 @@ void Game::displayTitleScreenAmiga() {
 #ifdef ATARIST
 	ST_logFreeMemory("title");
 	ST_paletteForRoom(0, 0, -1);        // the title chooses its own colours
-	if (g_deep) {
-		ST_deepSlots(0);
-	}
+	ST_setAmigaColourMap(0);
 	ST_setColourWeights(0);
 #endif
 	_stub->useFillWindow(false);
@@ -1759,8 +1756,7 @@ void Game::ST_replayDone() {
 	}
 	const uint32_t f = g_repFrames ? g_repFrames : 1;
 	if (g_deep) {
-		uint32_t flip;
-		ST_deepScreenTimes(&flip);
+		const uint32_t flip = ST_deepFlipMs();
 		info("REPLAY push: Flip %d.%02d ms/frame", (int)(flip / f), (int)((flip * 100 / f) % 100));
 	}
 	const uint32_t sf = steadyFrames ? steadyFrames : 1;
@@ -1990,7 +1986,7 @@ void Game::ST_placeIcon() {
 	// in the middle, where a missing line hides in the shading. Fill in
 	// play starts at row 18, so there it sits just under that edge; the
 	// overscan modes show every row and keep the engine's 8.
-	const int iconY = g_deep ? 8 : (g_options.screen == kScreenFill) ? 19 : (g_options.screen == kScreenFit) ? 10 : 8;
+	const int iconY = (g_options.screen == kScreenFill) ? 19 : (g_options.screen == kScreenFit) ? 10 : 8;
 	const uint16_t src = _pgeLive[0].current_inventory_PGE;
 	const int want = (src != 0xFF) ? _res._pgeInit[src].icon_num : -1;
 	if (_vid._stBackGen != _stIconGen) {

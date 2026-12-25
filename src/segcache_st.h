@@ -19,7 +19,14 @@ struct SegEntry {
 	int16_t xlo, xhi;            // vertex x extent, likewise
 	// rows spans follow: each row's xl <= xr (words, from the origin)
 };
-enum { kSegBuckets = 256 };
+// The table is the arena's first 4K. A bucket is the address's low bits
+// (a scene's vertex lists are 5 bytes and up apart, odd and even alike):
+// with 256 buckets, and the bits above mixed in, a look-up took a step
+// down a chain and 32 cycles more, 1% of the intro on an 8MHz ST.
+enum { kSegBuckets = 1024 };
+static inline unsigned segBucket(const void *key) {
+	return (unsigned)(uintptr_t)key & (kSegBuckets - 1);
+}
 
 // segHit's context (offsets in the asm): the page and clip of the
 // shape being drawn, its colour tables, and the box its hits grow

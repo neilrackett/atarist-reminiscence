@@ -25,7 +25,7 @@ or a Falcon" at the end). The port's own files:
 |---|---|
 | `entry_atari.cpp` | where the program starts, ahead of mintlib: clears the BSS |
 | `main_atari.cpp` | `main`: reads `RS.CFG` into `g_options`, finds the data |
-| `systemstub_atari.cpp`, `.h` | the platform layer every machine shares, on STDL: keys, joystick and pads, the clock, the machine set-up and its log lines, and which of the two screens it gets (`SystemStub_Atari_create`) |
+| `systemstub_atari.cpp`, `.h` | the platform layer every machine shares, on STDL: keys, joystick and pads, the clock, the logical palette, the machine set-up and its log lines, which of the two screens it gets (`SystemStub_Atari_create`), and what the game asks of either (`g_screen`) |
 | `systemstub_stdl.cpp` | an ST's screen on top of it: screen modes and borders, the colours to the registers, the copy of the layer to the screen (`copyRectPlanar`) |
 | `systemstub_deep.cpp` | a TT's or a Falcon's: STDL's responsive screen, 320x240 in 8 planes, its pages and what each owes, the 64 registers the picture uses |
 | `deep_st.cpp`, `.h` | the two bank planes of a layer on those machines: a twin of each of the ST's drawing kernels, and the ones that draw all six planes in a pass. Compiled for the 68020 |
@@ -180,8 +180,18 @@ so build it by hand after touching shared files: the sources in
 - **RAM.** 2.5MB is the minimum; 4MB machines get more: a 384K bank arena
   (where 2MB is free at start-up), room data from `UNPACKED\` and a bigger
   room tile cache (`ATARIST_ramK() >= kSTResidentRamK`, 3.5MB). Big caches
-  come from GEMDOS and go back at a level load (`ST_releaseRamCaches`), so
-  nothing long-lived sits between one level's data and the next. Real
+  come from GEMDOS and go back at a level load (`ST_releaseRamCaches`), or
+  at a cutscene's end (`cutAlloc`), so nothing long-lived sits between one
+  level's data and the next. The C heap keeps what it has taken from TOS
+  for good: a scene's caches came from there until December 2026, and a
+  4MB ST went from the title into level 1 with 224K less. A small block
+  allocated after a big one does the same harm, as the largest free block
+  is all a cache can have; a cutscene's statistics are allocated before
+  its caches for that. The sprite ring gives up the room cache's slots
+  rather than go under 384K (160K on a TT or a Falcon, which bake no
+  shifted copies): with 1,000K left by its drivers a Mega STE played the
+  replays 1.4% faster with a 400K ring and three rooms than with 512K and
+  fewer. Real
   hardware has less free than Hatari by whatever is resident: about 70K
   for a hard disk driver alone, but 550K on a 4MB Mega STE with a network
   stack, a pad driver and accessories loaded (October 2026), which cost
@@ -462,7 +472,7 @@ Each of these was measured and left for later:
    the replays' end states catch any change in behaviour.
 2. **A level's first room** takes 1.1-2.1s on a plain ST; a level's later
    rooms 0.4-0.95s, a room seen before about 65ms. In the first: the
-   palette merge (`SystemStub_STDL::quantiseClusters`) about 600ms
+   palette merge (`STPalette::quantiseClusters`) about 600ms
    (it remembers its last four merges, so only new palettes pay), and on
    level 1 placing the SGD background (`ST_amigaPlaceCov` and its
    packing) about 300ms.
@@ -507,7 +517,12 @@ intro on a plain ST the work is about a third the rows of cached polygons
 the push (25% in level 1's opening; both are `movem` copies near the
 bus's limit), and each polygon seen for the first time about 10.7K
 cycles before its rows. On an STE with music the voice mixer is about
-25% of the machine and the module tick 4%.
+25% of the machine and the module tick 4%. Since December 2026 the
+polygon cache has 1,024 buckets, a polygon's address its own hash, in the
+first 4K of its arena: with 256, a look-up took a step down a chain on
+average, more or fewer as a build's layout moved the addresses. With the
+walk that makes a new polygon's spans inlined again (600 cycles each as
+a call) the intro takes 2.1% less work on an ST.
 
 Each of these was measured and left for later:
 
@@ -619,17 +634,18 @@ on VGA with TOS 4.04, 4MB, no TT-RAM):
 | | TT | Falcon on VGA |
 |---|---|---|
 | Play, ms a frame, `FBACK030.TOS` at v0.5.6-atarist.41 | 6.18 | 12.02 |
-| Play, ms a frame, now | 5.88 | 10.79 |
-| Entering a room, on average | 120ms | 185ms |
+| Play, ms a frame, now | 5.68 | 10.61 |
+| Entering a room, on average | 91ms | 184ms |
 | Cutscene frames shown, the player's settings (1,157) | 99.9% | 99.2% |
 
 - **Cutscenes gained most.** As first drawn this way four scenes took 42%
   less work than `FBACK030.TOS` on a TT and 39% less on a Falcon; the
-  round after that took another 26% off both.
-- **An ST pays 22K of RAM for it and 0.2% of its time** against
-  v0.5.6-atarist.41: 6K for `deep_st.o`, 5K for `systemstub_deep.o`, 5K
-  for STDL's responsive screen, the rest the calls. It was 43K until
-  `STDL_RESPONSIVE_PIXELS`.
+  round after that took another 26% off both, and the one after 2.5% off
+  a TT and 1.8% off a Falcon.
+- **An ST pays 21K of RAM for it**, against v0.5.6-atarist.41: 6K for
+  `deep_st.o`, 5K for `systemstub_deep.o`, 5K for STDL's responsive
+  screen, the rest the calls. It was 43K until `STDL_RESPONSIVE_PIXELS`.
+  Its play takes 0.1% longer and its cutscenes 0.2% less.
 - **A 68030 lives in its instruction cache.** A Falcon runs its code from
   ST-RAM over a 16-bit bus, 8 cycles for every two words the 256-byte
   cache has not got. `deepRows` in C was over 400 bytes, so each row of
@@ -637,14 +653,26 @@ on VGA with TOS 4.04, 4MB, no TT-RAM):
   4's second part (0x39), and 9 since it is 140 bytes of assembler, most
   of that now the screen memory's own speed. `tools/cutbench/prof.py` has
   a column for it. A copy or a fill loop is as fast as the bus lets it be
-  (16 cycles a long moved): only moving less helps.
+  (16 cycles a long moved): only moving less helps. A path that is only
+  stepped over is fetched too: a baked sprite on a group's boundary has a
+  function of its own for that (`blitAligned`), and one that hangs off
+  the layer's side has its mask cut (`maskOff`) and goes through the
+  assembler with the rest.
 - **What is left** in a heavy scene on a Falcon: the push 6ms, the page
   copies 5.5, `deepRows` 9, and the transforms and the set-up of new
   polygons, each a millisecond or two of code that runs once a polygon and
   so is always fetched. In cutscenes with no text the second bank plane is
   0 everywhere: writing words for longs there would save a Falcon about
   3ms of 38, a guard at every primitive, and a TT nothing. Not built: the
-  same idea gained 0.9% in `FBACK030.TOS`.
+  same idea gained 0.9% in `FBACK030.TOS`. `deepSegWalk` in assembler,
+  falling into the row loop as the ST's does, might save 0.5-1ms of the
+  same frames.
+- **In play:** a sprite's box in the display list is the whole sprite's,
+  where the pixels its bake keeps would do: Conrad's touch 82% of the
+  blocks his box does. By that count restoring and pushing the smaller
+  box would save 0.1-0.25ms of a Falcon's frame, and up to 1% on an ST.
+- **Two pages rather than three on a TT with no TT-RAM** would give back
+  150K; not tried.
 
 **Correctness** was shown against `FBACK030.TOS`, which drew the Amiga's
 pixels: twenty replays' pictures, 20,260 frames, pixel for pixel in RGB,

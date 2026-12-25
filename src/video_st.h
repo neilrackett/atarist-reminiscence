@@ -12,7 +12,7 @@
  *
  * Colours are remapped from the 256-entry logical palette to the 16
  * hardware colours at draw time via the quantiser in
- * systemstub_stdl.cpp; chunky pixel data survives only at load time
+ * st_palette.cpp; chunky pixel data survives only at load time
  * (room decode, title screen).
  */
 
@@ -342,7 +342,8 @@ bool ST_pageShowRect(const uint8_t *page, bool full, int *x, int *y, int *w, int
 // in use; room < 0 for none), and Ctrl+P's dump of the current colours
 void ST_paletteForRoom(int level, int levNum, int room);
 // for each logical entry, which of the Amiga's 32 colours it is (0-31,
-// 0xFF for none): set with each room's palettes
+// 0xFF for none): set with each room's palettes; null on the title,
+// whose colours are its own
 void ST_setAmigaColourMap(const uint8_t *map256);
 // what each logical entry is worth to the automatic palette in play
 // (see Video::AMIGA_setLevelPalettes); null for none - the title, and

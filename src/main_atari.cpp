@@ -12,9 +12,8 @@
 #include "file.h"
 #include "fs.h"
 #include "game.h"
-#include "systemstub.h"
+#include "systemstub_atari.h"
 #include "util.h"
-#include "deep_st.h"
 #include "version.h"
 
 // mintlib: stack reserved by crt0 before the heap takes the rest of
@@ -376,8 +375,6 @@ static void initOptions() {
 	}
 }
 
-extern SystemStub *SystemStub_Atari_create();
-
 // The program starts in __st_entry (entry_atari.cpp), which clears the
 // BSS.
 #undef main
@@ -411,12 +408,6 @@ int main(int argc, char *argv[]) {
 	SystemStub *stub = SystemStub_Atari_create();
 	Game *g = new Game(stub, &fs, ".", 0, (ResourceType)version, language, kWidescreenNone, false, 0, 0,
 	                   (uint32_t)g_options.cheats);
-	if (g_deep) {
-		// 12517Hz, whose mixing a 68030 hardly feels. A Falcon is said
-		// to have no 6258Hz at all: that setting is its pause.
-		g_options.sound_quality = kSoundHigh;
-		g_options.palette_custom = false;      // 16 colours for an ST's screen
-	}
 	stub->init(g_caption, g->_vid._w, g->_vid._h, true, kWidescreenNone, false, &scalerParameters, 0);
 	g->run();
 	delete g;

@@ -257,12 +257,15 @@ void Cutscene::stBandedLoop(uint16_t num) {
 	if (!(g_options.ab & kAbCutNoBand)) {
 		ST_pageBandStart(_gfx._cry, _gfx._cry + _gfx._crh + 1, 0xC0, _frontPage, _backPage, _auxPage);
 	}
+	// the stats' memory first: taken above the caches it split what they
+	// give back, and a log showed 200K less than a player has, who has no
+	// stats
+	stStatsBegin();
 	if (!ST_segCacheBegin()) {
 		warning("Cutscene polygon cache: no memory");
 	}
 	_stBakeHead = _stBakeTail = 0;
 	_stBakeMs = 20;
-	stStatsBegin();
 	mainLoop(num);
 	stStatsEnd();
 	ST_segCacheEnd();
@@ -360,8 +363,7 @@ void Cutscene::stStatsBegin() {
 	_stRingN = 0;
 	g_stCutStats = _stRing != 0;
 	memset(_stHist, 0, sizeof(_stHist));
-	ST_segCacheStats(&_stSegHit0, &_stSegMiss0);
-	ST_shpStats(&_stShpDrawn0, &_stShpBaked0);
+	_stSegHit0 = _stSegMiss0 = _stShpDrawn0 = _stShpBaked0 = 0;   // ST_segCacheBegin's
 	_stTouch0 = g_stCutTouchGR;
 	if (g_options.replay_hash) {
 		_stHash = (uint32_t *)malloc(kStHashMax * sizeof(uint32_t));

@@ -9,20 +9,30 @@
 #ifdef ATARIST
 
 #include "deep_st.h"
+#include "pagetrack.h"
+#include "util.h"
 
 // two bits of a colour, as a bank is, as a long of their two planes: the
 // first bit's word, the second's
 static const uint32_t kSel[4] = { 0, 0xFFFF0000u, 0x0000FFFFu, 0xFFFFFFFFu };
 
-// pixels [x & 15, 15] and [0, x & 15] of a group, both words of a long
-static const uint32_t kFrom[16] = {
-	0xFFFFFFFFu, 0x7FFF7FFFu, 0x3FFF3FFFu, 0x1FFF1FFFu, 0x0FFF0FFFu, 0x07FF07FFu, 0x03FF03FFu, 0x01FF01FFu,
-	0x00FF00FFu, 0x007F007Fu, 0x003F003Fu, 0x001F001Fu, 0x000F000Fu, 0x00070007u, 0x00030003u, 0x00010001u
+// What a row's first group keeps left of pixel x & 15, and then what its
+// last keeps right of it: both words of a long.
+#define KEEP(m) ((uint32_t)(m) * 0x10001u)
+static const uint32_t kKeep[32] = {
+	KEEP(0x0000), KEEP(0x8000), KEEP(0xC000), KEEP(0xE000), KEEP(0xF000), KEEP(0xF800), KEEP(0xFC00), KEEP(0xFE00),
+	KEEP(0xFF00), KEEP(0xFF80), KEEP(0xFFC0), KEEP(0xFFE0), KEEP(0xFFF0), KEEP(0xFFF8), KEEP(0xFFFC), KEEP(0xFFFE),
+	KEEP(0x7FFF), KEEP(0x3FFF), KEEP(0x1FFF), KEEP(0x0FFF), KEEP(0x07FF), KEEP(0x03FF), KEEP(0x01FF), KEEP(0x00FF),
+	KEEP(0x007F), KEEP(0x003F), KEEP(0x001F), KEEP(0x000F), KEEP(0x0007), KEEP(0x0003), KEEP(0x0001), KEEP(0x0000)
 };
-static const uint32_t kTo[16] = {
-	0x80008000u, 0xC000C000u, 0xE000E000u, 0xF000F000u, 0xF800F800u, 0xFC00FC00u, 0xFE00FE00u, 0xFF00FF00u,
-	0xFF80FF80u, 0xFFC0FFC0u, 0xFFE0FFE0u, 0xFFF0FFF0u, 0xFFF8FFF8u, 0xFFFCFFFCu, 0xFFFEFFFEu, 0xFFFFFFFFu
-};
+
+// pixels [x & 15, 15] and [0, x & 15] of a group
+static inline uint32_t from(int x) {
+	return ~kKeep[x & 15];
+}
+static inline uint32_t to(int x) {
+	return ~kKeep[16 + (x & 15)];
+}
 
 static inline uint32_t twice(uint16_t m) {
 	return ((uint32_t)m << 16) | m;
@@ -36,7 +46,7 @@ static inline void put(uint32_t *p, uint32_t m, uint32_t sel) {
 static inline void fillSpan(uint32_t *row, int xa, int xb, uint32_t sel) {
 	uint32_t *p = row + (xa >> 4);
 	int n = (xb >> 4) - (xa >> 4);
-	const uint32_t lm = kFrom[xa & 15], rm = kTo[xb & 15];
+	const uint32_t lm = from(xa), rm = to(xb);
 	if (n == 0) {
 		put(p, lm & rm, sel);
 		return;
@@ -56,69 +66,65 @@ void deepFillRect(uint8_t *layer, int x, int y, int w, int h, int bank) {
 	}
 }
 
+// one pixel, planes, bank and priority: ST_drawPoint, on the layer
+void deepPoint(uint8_t *layer, int x, int y, uint8_t v, bool prio) {
+	const uint32_t m = 0x80008000u >> (x & 15);
+	uint32_t *p = (uint32_t *)(layer + y * kSTRowBytes) + (x >> 4) * 2;
+	put(p, m, kSel[v & 3]);
+	put(p + 1, m, kSel[(v >> 2) & 3]);
+	put(deepPtr(layer, x, y), m, kSel[v >> 4]);
+	uint16_t *pr = (uint16_t *)(layer + kSTPlaneBytes + y * kSTPrioRowBytes) + (x >> 4);
+	*pr = prio ? (uint16_t)(*pr | m) : (uint16_t)(*pr & ~m);
+}
+
+// A run list's row y, pixels [x1, x2] of the clip rect, cut to it and to
+// the layer: [*a, *b], or false where nothing of it shows
+static inline bool clipRun(int y, int x1, int x2, int crx, int crw, int *a, int *b) {
+	*a = MAX(crx + x1, 0);
+	*b = MIN(crx + MIN(x2, crw - 1), kSTLayerW - 1);
+	return *a <= *b && (unsigned)y < (unsigned)kSTLayerH;
+}
+
 void deepFillArea(uint8_t *layer, const int16_t *pts, int crx, int cry, int crw, int bank) {
 	int y = cry + *pts++;
-	int x1 = *pts++;
 	const uint32_t sel = kSel[bank];
 	uint32_t *row = deepPtr(layer, 0, y);
-	while (x1 >= 0) {
-		int x2 = *pts++;
-		if (x2 > crw - 1) {
-			x2 = crw - 1;
+	for (int x1; (x1 = *pts++) >= 0; ++y, row += kDeepRowBytes / 4) {
+		int a, b;
+		if (clipRun(y, x1, *pts++, crx, crw, &a, &b)) {
+			fillSpan(row, a, b, sel);
 		}
-		int a = crx + x1, b = crx + x2;
-		if ((unsigned)y < (unsigned)kSTLayerH) {
-			if (a < 0) {
-				a = 0;
-			}
-			if (b >= kSTLayerW) {
-				b = kSTLayerW - 1;
-			}
-			if (a <= b) {
-				fillSpan(row, a, b, sel);
-			}
-		}
-		++y;
-		row += kDeepRowBytes / 4;
-		x1 = *pts++;
 	}
 }
 
 void deepOrArea(uint8_t *layer, const int16_t *pts, int crx, int cry, int crw, uint8_t colour8) {
 	int y = cry + *pts++;
-	int x1 = *pts++;
+	const int top = y;
+	int lo = kSTLayerW, hi = -1;
 	const uint32_t sel = kSel[(colour8 >> 4) & 3];
 	const uint16_t p3 = (colour8 & 8) ? 0xFFFF : 0;
-	while (x1 >= 0) {
-		int x2 = *pts++;
-		if (x2 > crw - 1) {
-			x2 = crw - 1;
+	for (int x1; (x1 = *pts++) >= 0; ++y) {
+		int a, b;
+		if (!clipRun(y, x1, *pts++, crx, crw, &a, &b)) {
+			continue;
 		}
-		int a = crx + x1, b = crx + x2;
-		if (x1 <= x2 && (unsigned)y < (unsigned)kSTLayerH) {
-			if (a < 0) {
-				a = 0;
+		lo = MIN(lo, a);
+		hi = MAX(hi, b);
+		uint16_t *g = (uint16_t *)(layer + y * kSTRowBytes) + (a >> 4) * 4 + 3;
+		uint32_t *d = deepPtr(layer, a, y);
+		uint32_t m = from(a);
+		for (int n = (b >> 4) - (a >> 4); n >= 0; --n) {
+			if (n == 0) {
+				m &= to(b);
 			}
-			if (b >= kSTLayerW) {
-				b = kSTLayerW - 1;
-			}
-			if (a <= b) {
-				uint16_t *g = (uint16_t *)(layer + y * kSTRowBytes) + (a >> 4) * 4 + 3;
-				uint32_t *d = deepPtr(layer, a, y);
-				uint32_t m = kFrom[a & 15];
-				for (int n = (b >> 4) - (a >> 4); n >= 0; --n) {
-					if (n == 0) {
-						m &= kTo[b & 15];
-					}
-					*g |= (uint16_t)m & p3;
-					*d++ |= m & sel;
-					g += 4;
-					m = 0xFFFFFFFFu;
-				}
-			}
+			*g |= (uint16_t)m & p3;
+			*d++ |= m & sel;
+			g += 4;
+			m = 0xFFFFFFFFu;
 		}
-		++y;
-		x1 = *pts++;
+	}
+	if (hi >= 0) {
+		pageTouch(layer, lo, hi + 1, top, y);
 	}
 }
 
@@ -169,27 +175,34 @@ void deepChunky(uint8_t *layer, const uint8_t *src, int pitch, int x, int y, int
 	}
 }
 
+// What the layer shows of a sprite, groups by rows of them, at (x, y): its
+// rows from top on, and its groups first to last of those its bits touch,
+// which are one more than it has when it is shifted
+struct Shown {
+	int y, rows, top;
+	int g0, first, last;       // g0 where its first group goes: may be off the left
+};
+static inline bool shownOf(Shown *s, int groups, int rows, int x, int y) {
+	s->top = y < 0 ? -y : 0;
+	s->y = y + s->top;
+	s->rows = MIN(y + rows, (int)kSTLayerH) - s->y;
+	s->g0 = x >> 4;
+	s->first = s->g0 < 0 ? -s->g0 : 0;
+	s->last = MIN((x & 15) ? groups : groups - 1, kSTLayerW / 16 - 1 - s->g0);
+	return s->rows > 0 && s->first <= s->last;
+}
+
 void deepMark(uint8_t *layer, const uint16_t *mask, int groups, int rows, int x, int y) {
-	if (y < 0) {
-		mask -= y * groups;
-		rows += y;
-		y = 0;
-	}
-	if (y + rows > kSTLayerH) {
-		rows = kSTLayerH - y;
+	Shown v;
+	if (!shownOf(&v, groups, rows, x, y)) {
+		return;
 	}
 	const int phase = x & 15;
-	const int g0 = x >> 4;                       // may be off the left
-	// the layer's groups the mask's touch, one more when it is shifted
-	const int first = g0 < 0 ? -g0 : 0;
-	int last = phase ? groups : groups - 1;
-	if (g0 + last > kSTLayerW / 16 - 1) {
-		last = kSTLayerW / 16 - 1 - g0;
-	}
-	uint16_t *pr = (uint16_t *)(layer + kSTPlaneBytes + y * kSTPrioRowBytes) + g0;
-	for (; --rows >= 0; pr += kSTPrioRowBytes / 2, mask += groups) {
-		uint32_t w = first ? (uint32_t)(uint16_t)~mask[first - 1] << 16 : 0;
-		for (int g = first; g <= last; ++g, w <<= 16) {
+	mask += v.top * groups;
+	uint16_t *pr = (uint16_t *)(layer + kSTPlaneBytes + v.y * kSTPrioRowBytes) + v.g0;
+	for (; --v.rows >= 0; pr += kSTPrioRowBytes / 2, mask += groups) {
+		uint32_t w = v.first ? (uint32_t)(uint16_t)~mask[v.first - 1] << 16 : 0;
+		for (int g = v.first; g <= v.last; ++g, w <<= 16) {
 			if (g < groups) {
 				w |= (uint16_t)~mask[g];
 			}
@@ -201,7 +214,7 @@ void deepMark(uint8_t *layer, const uint16_t *mask, int groups, int rows, int x,
 	}
 }
 
-// The shifted sprite, unclipped: rows of `bytes` of planes, a group more
+// The shifted sprite, whole: rows of `bytes` of planes, a group more
 // drawn than they hold. Two plane words turn at once: rotated right by
 // the phase each word's low bits, the next group's, are at the top of
 // the other, so a swap puts them where that group wants them (d2, d3).
@@ -304,115 +317,92 @@ extern "C" void deepBlitShiftedUnder(const uint32_t *s, const uint16_t *mask, ui
 BLIT_SHIFTED("deepBlitShifted", "", "");
 BLIT_SHIFTED("deepBlitShiftedUnder", "or.w (%a5)+,%d0\n\t", "add.l 96(%sp),%a5\n\t");
 
-void deepBlit(uint8_t *layer, const uint16_t *planes, const uint16_t *mask, int groups, int rows, int x, int y, bool under, int bank) {
-	const uint32_t sel = kSel[bank];
-	const uint32_t *s = (const uint32_t *)planes;
-	if (y < 0) {
-		mask -= y * groups;
-		s -= y * groups * 2;
-		rows += y;
-		y = 0;
-	}
-	if (y + rows > kSTLayerH) {
-		rows = kSTLayerH - y;
-	}
-	if (rows <= 0) {
-		return;
-	}
-	const int phase = x & 15;
-	const int g0 = x >> 4;
-	int first = g0 < 0 ? -g0 : 0;
-	int last = phase ? groups : groups - 1;
-	if (g0 + last > kSTLayerW / 16 - 1) {
-		last = kSTLayerW / 16 - 1 - g0;
-	}
-	if (first > last) {
-		return;
-	}
-	const int n = last - first + 1;
-	uint32_t *p = (uint32_t *)(layer + y * kSTRowBytes) + (g0 + first) * 2;
-	uint32_t *b = deepPtr(layer, (g0 + first) << 4, y);
-	const uint16_t *pr = (const uint16_t *)(layer + kSTPlaneBytes + y * kSTPrioRowBytes) + g0 + first;
-	const int pskip = kSTRowBytes / 4 - n * 2, bskip = kDeepRowBytes / 4 - n;
-	if (phase == 0) {
-		mask += first;
-		s += first * 2;
-		const int mskip = groups - n;
-		for (; --rows >= 0; p += pskip, b += bskip, pr += kSTPrioRowBytes / 2, mask += mskip, s += mskip * 2) {
-			for (int g = 0; g < n; ++g, p += 2, ++b, s += 2) {
-				uint16_t k = *mask++;
-				if (under) {
-					k |= pr[g];
-				}
-				if (k == 0) {
-					p[0] = s[0];
-					p[1] = s[1];
-					*b = sel;
-				} else if (k != 0xFFFF) {
-					const uint32_t m = ~twice(k);
-					put(p, m, s[0]);
-					put(p + 1, m, s[1]);
-					put(b, m, sel);
-				}
+// ... and one on a group's boundary, clipped to groups [first, first + n)
+// of its row: a function of its own, so that a shifted sprite's way past
+// it is short. A Falcon fetches what is stepped over too.
+static void __attribute__((noinline)) blitAligned(uint32_t *p, uint32_t *b, const uint16_t *pr,
+		const uint32_t *s, const uint16_t *mask, int groups, int first, int n, int rows, uint32_t sel) {
+	const int off = groups - n;
+	s += first * 2;
+	mask += first;
+	for (; --rows >= 0; p += kSTRowBytes / 4 - n * 2, b += kDeepRowBytes / 4 - n, mask += off, s += off * 2) {
+		for (int g = 0; g < n; ++g, p += 2, ++b, s += 2) {
+			uint16_t k = *mask++;
+			if (pr) {
+				k |= pr[g];
 			}
-		}
-		return;
-	}
-	// two words at a time: what the group before leaves in the top phase
-	// bits, and the rest of this one
-	const uint32_t low = kFrom[phase];
-	if (n == groups + 1) {
-		(under ? deepBlitShiftedUnder : deepBlitShifted)(s, mask, p, b, pr, sel, phase, low, groups * 8, rows,
-			pskip * 4, bskip * 4, kSTPrioRowBytes - n * 2);
-		return;
-	}
-	const int up = 16 - phase;
-	for (; --rows >= 0; p += pskip, b += bskip, pr += kSTPrioRowBytes / 2, mask += groups, s += groups * 2) {
-		uint32_t w = first ? (uint32_t)(uint16_t)~mask[first - 1] << 16 : 0;
-		for (int g = first; g <= last; ++g, p += 2, ++b) {
-			if (g < groups) {
-				w |= (uint16_t)~mask[g];
-			}
-			uint16_t m16 = (uint16_t)(w >> phase);
-			w <<= 16;
-			if (under) {
-				m16 &= (uint16_t)~pr[g - first];
-			}
-			if (m16 == 0) {
-				continue;
-			}
-			uint32_t c0 = 0, c1 = 0;
-			if (g < groups) {
-				c0 = (s[g * 2] >> phase) & low;
-				c1 = (s[g * 2 + 1] >> phase) & low;
-			}
-			if (g > 0) {
-				c0 |= (s[g * 2 - 2] << up) & ~low;
-				c1 |= (s[g * 2 - 1] << up) & ~low;
-			}
-			if (m16 == 0xFFFF) {
-				p[0] = c0;
-				p[1] = c1;
+			if (k == 0) {
+				p[0] = s[0];
+				p[1] = s[1];
 				*b = sel;
-			} else {
-				const uint32_t m = twice(m16);
-				put(p, m, c0);
-				put(p + 1, m, c1);
+			} else if (k != 0xFFFF) {
+				const uint32_t m = ~twice(k);
+				put(p, m, s[0]);
+				put(p + 1, m, s[1]);
 				put(b, m, sel);
 			}
+		}
+		if (pr) {
+			pr += kSTPrioRowBytes / 2;
 		}
 	}
 }
 
-void deepCopyRows(uint8_t *dst, const uint8_t *src, int g, int y, int groups, int h) {
-	const int off = kSTLayerSize + y * kDeepRowBytes + g * 4;
-	uint32_t *d = (uint32_t *)(dst + off);
-	const uint32_t *s = (const uint32_t *)(src + off);
-	const int skip = kDeepRowBytes / 4 - groups;
-	for (; --h >= 0; d += skip, s += skip) {
-		for (int n = groups; --n >= 0; ) {
-			*d++ = *s++;
+// The mask of a shifted sprite that hangs off the layer's left or right,
+// with the pixels that do left out: it can then go through the assembler
+// whole, which steps over a group with nothing to draw.
+static void __attribute__((noinline)) maskOff(uint16_t *out, const uint16_t *mask, int groups, int rows, int first, int last, int phase) {
+	const uint16_t low = (uint16_t)((1 << phase) - 1);       // what a group leaves the next
+	uint16_t off[kBakeMaxG];
+	for (int g = 0; g < groups; ++g) {
+		off[g] = (g < first - 1 || g > last) ? 0xFFFF : (uint16_t)((g < first ? ~low : 0) | (g == last ? low : 0));
+	}
+	for (; --rows >= 0; ) {
+		for (int g = 0; g < groups; ++g) {
+			*out++ = *mask++ | off[g];
 		}
+	}
+}
+
+void deepBlit(uint8_t *layer, const uint16_t *planes, const uint16_t *mask, int groups, int rows, int x, int y, bool under, int bank) {
+	Shown v;
+	if (!shownOf(&v, groups, rows, x, y)) {
+		return;
+	}
+	const int above = v.top * groups;
+	const uint32_t *s = (const uint32_t *)planes + above * 2;
+	mask += above;
+	const int phase = x & 15;
+	const uint32_t sel = kSel[bank];
+	uint32_t *p = (uint32_t *)(layer + v.y * kSTRowBytes) + v.g0 * 2;
+	uint32_t *b = deepPtr(layer, 0, v.y) + v.g0;
+	const uint16_t *pr = (const uint16_t *)(layer + kSTPlaneBytes + v.y * kSTPrioRowBytes) + v.g0;
+	const int n = v.last - v.first + 1;
+	if (phase == 0) {
+		blitAligned(p + v.first * 2, b + v.first, under ? pr + v.first : 0, s, mask, groups, v.first, n, v.rows, sel);
+		return;
+	}
+	uint16_t shown[kBakeMaxG * kBakeMaxH];
+	if (n != groups + 1) {
+		maskOff(shown, mask, groups, v.rows, v.first, v.last, phase);
+		mask = shown;
+	}
+	(under ? deepBlitShiftedUnder : deepBlitShifted)(s, mask, p, b, pr, sel, phase, from(phase), groups * 8, v.rows,
+		kSTRowBytes - (groups + 1) * 8, kDeepRowBytes - (groups + 1) * 4, kSTPrioRowBytes - (groups + 1) * 2);
+}
+
+void deepCopyBox(uint8_t *dst, const uint8_t *src, int g, int y, int groups, int rows) {
+	const int off = y * kSTRowBytes + g * 8, boff = kSTLayerSize + y * kDeepRowBytes + g * 4;
+	uint32_t *d = (uint32_t *)(dst + off), *bd = (uint32_t *)(dst + boff);
+	const uint32_t *s = (const uint32_t *)(src + off), *bs = (const uint32_t *)(src + boff);
+	const int skip = kSTRowBytes / 4 - groups * 2, bskip = kDeepRowBytes / 4 - groups;
+	for (; --rows >= 0; d += skip, s += skip, bd += bskip, bs += bskip) {
+		int n = groups;
+		do {
+			*d++ = *s++;
+			*d++ = *s++;
+			*bd++ = *bs++;
+		} while (--n);
 	}
 }
 
@@ -426,16 +416,6 @@ void deepClear(uint8_t *layer, int y0, int y1, int bank) {
 		p[3] = sel;
 	}
 }
-
-// What a row's first group keeps left of pixel x & 15, and then what its
-// last keeps right of it: both words of a long.
-#define KEEP(m) ((uint32_t)(m) * 0x10001u)
-static const uint32_t kKeep[32] = {
-	KEEP(0x0000), KEEP(0x8000), KEEP(0xC000), KEEP(0xE000), KEEP(0xF000), KEEP(0xF800), KEEP(0xFC00), KEEP(0xFE00),
-	KEEP(0xFF00), KEEP(0xFF80), KEEP(0xFFC0), KEEP(0xFFE0), KEEP(0xFFF0), KEEP(0xFFF8), KEEP(0xFFFC), KEEP(0xFFFE),
-	KEEP(0x7FFF), KEEP(0x3FFF), KEEP(0x1FFF), KEEP(0x0FFF), KEEP(0x07FF), KEEP(0x03FF), KEEP(0x01FF), KEEP(0x00FF),
-	KEEP(0x007F), KEEP(0x003F), KEEP(0x001F), KEEP(0x000F), KEEP(0x0007), KEEP(0x0003), KEEP(0x0001), KEEP(0x0000)
-};
 
 // The rows of a shape, xl and xr each, from xo: the fill's three longs a
 // group. Half of a heavy scene's drawing is here, and most of that was a
@@ -547,8 +527,7 @@ void deepSpans(uint8_t *layer, const int16_t *spans, int rows, int xo, int y, in
 
 static inline __attribute__((always_inline)) int segHit(const void *key, int x, int y, uint8_t colour8) {
 	SegCtx &c = g_segCtx;
-	const uint32_t k = (uint32_t)key;
-	const SegEntry *e = c.hash[(k ^ (k >> 8)) & (kSegBuckets - 1)];
+	const SegEntry *e = c.hash[segBucket(key)];
 	while (e && e->key != key) {
 		e = e->next;
 	}
@@ -588,32 +567,35 @@ int deepSegHit(const void *key, int x, int y, uint8_t colour8) {
 }
 
 int deepSegWalk(SegWalk *w) {
-	while (--w->count >= 0) {
-		// the shape's data at any address, which a 68020 may read
-		const uint8_t *p = w->data;
+	const uint8_t *p = w->data;                // at any address, which a 68020 may read
+	const uint8_t *const vot = w->vot, *const vdt = w->vdt;
+	int n = w->count;
+	int left = 0;
+	while (--n >= 0) {
 		const uint16_t head = *(const uint16_t *)p;
 		p += 2;
-		int16_t px = w->x, py = w->y;
+		int px = w->x, py = w->y;
 		if (head & 0x8000) {
-			px += *(const int16_t *)p;
-			py += *(const int16_t *)(p + 2);
+			px = (int16_t)(px + *(const int16_t *)p);
+			py = (int16_t)(py + *(const int16_t *)(p + 2));
 			p += 4;
 		}
 		const uint8_t colour8 = (uint8_t)(*p++ + w->cadd);
-		w->data = p;
 		w->colour = colour8;
 		w->alpha = (head & 0x4000) ? 0xFF : 0;
-		const uint8_t *verts = w->vdt + *(const uint16_t *)(w->vot + (head & 0x3FFF) * 2);
+		const uint8_t *verts = vdt + *(const uint16_t *)(vot + (head & 0x3FFF) * 2);
 		// a shadow, a point, a primitive new to the cache: the caller's
 		if (((head & 0x4000) && colour8 > 0xC7) || *verts == 0 || !segHit(verts, px, py, colour8)) {
 			w->verts = verts;
-			w->px = px;
-			w->py = py;
-			return 1;
+			w->px = (int16_t)px;
+			w->py = (int16_t)py;
+			left = n;
+			break;
 		}
 	}
-	w->count = 0;
-	return 0;
+	w->data = p;
+	w->count = left;
+	return n >= 0;
 }
 
 void deepShape(uint8_t *layer, const uint16_t *ops, int g, int y, int rows, int bank) {
@@ -646,61 +628,78 @@ void deepShape(uint8_t *layer, const uint16_t *ops, int g, int y, int rows, int 
 	}
 }
 
+// A copy as fast as the bus lets it be is a loop of a few instructions,
+// its rows a few groups each: what is done between two rows counts
 void deepPush(uint8_t *dst, int stride, int second, const uint8_t *layer, int g, int y, int groups, int rows) {
 	const uint32_t *s = (const uint32_t *)(layer + y * kSTRowBytes) + g * 2;
 	const uint32_t *b = (const uint32_t *)(layer + kSTLayerSize + y * kDeepRowBytes) + g;
-	const int sskip = kSTRowBytes / 4 - groups * 2, bskip = kDeepRowBytes / 4 - groups;
+	const int sskip = kSTRowBytes / 4 - groups * 2, bskip = kDeepRowBytes / 4 - groups, dskip = stride / 4 - groups * 4;
+	uint32_t *d = (uint32_t *)dst;
 	if (second) {
-		for (; --rows >= 0; dst += stride, s += sskip, b += bskip) {
-			uint32_t *d = (uint32_t *)dst, *e = (uint32_t *)(dst + second);
-			for (int n = groups; --n >= 0; d += 4, e += 4) {
+		uint32_t *e = (uint32_t *)(dst + second);
+		for (; --rows >= 0; d += dskip, e += dskip, s += sskip, b += bskip) {
+			int n = groups;
+			do {
 				uint32_t v = *s++;
-				d[0] = v;
-				e[0] = v;
+				*d++ = v;
+				*e++ = v;
 				v = *s++;
-				d[1] = v;
-				e[1] = v;
+				*d++ = v;
+				*e++ = v;
 				v = *b++;
-				d[2] = v;
-				e[2] = v;
-			}
+				*d = v;
+				*e = v;
+				d += 2;
+				e += 2;
+			} while (--n);
 		}
 		return;
 	}
-	for (; --rows >= 0; dst += stride, s += sskip, b += bskip) {
-		uint32_t *d = (uint32_t *)dst;
-		for (int n = groups; --n >= 0; ++d) {
+	for (; --rows >= 0; d += dskip, s += sskip, b += bskip) {
+		int n = groups;
+		do {
 			*d++ = *s++;
 			*d++ = *s++;
-			*d++ = *b++;
-		}
+			*d = *b++;
+			d += 2;
+		} while (--n);
 	}
 }
 
 void deepPageRows(uint8_t *dst, const uint8_t *src, int stride, int second, int groups, int rows) {
-	for (; --rows >= 0; dst += stride, src += stride) {
-		const uint32_t *s = (const uint32_t *)src;
-		uint32_t *d = (uint32_t *)dst;
-		if (second) {
-			uint32_t *e = (uint32_t *)(dst + second);
-			for (int n = groups; --n >= 0; d += 4, e += 4, s += 4) {
-				uint32_t v = s[0];
-				d[0] = v;
-				e[0] = v;
-				v = s[1];
-				d[1] = v;
-				e[1] = v;
-				v = s[2];
-				d[2] = v;
-				e[2] = v;
-			}
-		} else {
-			for (int n = groups; --n >= 0; ++d, ++s) {
-				*d++ = *s++;
-				*d++ = *s++;
-				*d++ = *s++;
-			}
+	const uint32_t *s = (const uint32_t *)src;
+	uint32_t *d = (uint32_t *)dst;
+	const int skip = stride / 4 - groups * 4;
+	if (second) {
+		uint32_t *e = (uint32_t *)(dst + second);
+		for (; --rows >= 0; d += skip, e += skip, s += skip) {
+			int n = groups;
+			do {
+				uint32_t v = *s++;
+				*d++ = v;
+				*e++ = v;
+				v = *s++;
+				*d++ = v;
+				*e++ = v;
+				v = *s;
+				*d = v;
+				*e = v;
+				s += 2;
+				d += 2;
+				e += 2;
+			} while (--n);
 		}
+		return;
+	}
+	for (; --rows >= 0; d += skip, s += skip) {
+		int n = groups;
+		do {
+			*d++ = *s++;
+			*d++ = *s++;
+			*d = *s;
+			d += 2;
+			s += 2;
+		} while (--n);
 	}
 }
 

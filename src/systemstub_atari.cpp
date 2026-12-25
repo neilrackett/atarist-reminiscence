@@ -36,12 +36,15 @@ extern "C" void __cxa_pure_virtual() {
 	error("Pure virtual call");
 }
 
+static SystemStub_Atari *g_screen;
+
 // key releases are applied at the start of the *next* poll so a
 // press+release inside one slow frame is still seen by the game
 static uint8_t g_upDirMask;
 static bool g_upEnter, g_upSpace, g_upShift;
 
 void SystemStub_Atari::initMachine() {
+	resetColours();
 	memset(&_pi, 0, sizeof(_pi));
 	g_upDirMask = 0;
 	g_upEnter = g_upSpace = g_upShift = false;
@@ -181,10 +184,8 @@ static void ST_logMachine() {
 		snprintf(speed, sizeof(speed), ", %dMHz cache %s", (r & 2) ? 16 : 8, (r & 1) ? "on" : "off");
 	}
 	const int mhz10 = ST_cpuMHz10();
-	// _MCH's high word: 1 the STE family, 2 a TT, 3 a Falcon
-	const unsigned family = (unsigned)(mi->mch_cookie >> 16);
 	info("Machine: %s, _MCH %08lx, TOS %x.%02x, BLiTTER %s%s, CPU about %d.%dMHz",
-		family == 3 ? "Falcon" : family == 2 ? "TT" : mi->is_megaste ? "Mega STE" : (mi->is_ste ? "STE" : "ST"),
+		mi->is_falcon ? "Falcon" : mi->is_tt ? "TT" : mi->is_megaste ? "Mega STE" : (mi->is_ste ? "STE" : "ST"),
 		(unsigned long)mi->mch_cookie, tos >> 8, tos & 0xFF,
 		mi->has_blitter ? "yes" : "no", speed, mhz10 / 10, mhz10 % 10);
 }
@@ -316,6 +317,36 @@ void SystemStub_Atari::processEvents() {
 	}
 }
 
+// The logical colours: what they come out as on the screen is worked out
+// when they are next wanted (STPalette::buildRemap).
+void SystemStub_Atari::setPalette(const uint8_t *pal, int n) {
+	for (int i = 0; i < n && i < 256; ++i, pal += 3) {
+		_pal[i].r = pal[0];
+		_pal[i].g = pal[1];
+		_pal[i].b = pal[2];
+	}
+	_palDirty = true;
+}
+
+void SystemStub_Atari::getPalette(uint8_t *pal, int n) {
+	for (int i = 0; i < n && i < 256; ++i, pal += 3) {
+		pal[0] = _pal[i].r;
+		pal[1] = _pal[i].g;
+		pal[2] = _pal[i].b;
+	}
+}
+
+void SystemStub_Atari::setPaletteEntry(int i, const Color *c) {
+	if (_pal[i].r != c->r || _pal[i].g != c->g || _pal[i].b != c->b) {
+		_pal[i] = *c;
+		_palDirty = true;
+	}
+}
+
+void SystemStub_Atari::getPaletteEntry(int i, Color *c) {
+	*c = _pal[i];
+}
+
 void SystemStub_Atari::sleep(int duration) {
 	STDL_Delay(duration);
 }
@@ -342,9 +373,32 @@ static long machineCookie() {
 // a Falcon (systemstub_deep.cpp), 16 of them on an ST, STE or Mega STE
 SystemStub *SystemStub_Atari_create() {
 	const long machine = Supexec(machineCookie);
-	if ((machine == 2 || machine == 3) && !(g_options.ab & kAbNoDeep)) {
-		g_deep = g_deepDraw = true;
-		return SystemStub_Deep_create();
-	}
-	return SystemStub_STDL_create();
+	g_deep = g_deepDraw = (machine == 2 || machine == 3) && !(g_options.ab & kAbNoDeep);
+	g_screen = g_deep ? SystemStub_Deep_create() : SystemStub_STDL_create();
+	g_stpal = g_screen;
+	return g_screen;
+}
+
+int ST_textRow(int y) {
+	return g_screen->textRow(y);
+}
+
+void ST_beamSync() {
+	g_screen->beamSync();
+}
+
+uint32_t ST_overscanMisses() {
+	return STDL_OverscanMisses();
+}
+
+uint32_t ST_hwPaletteHash() {
+	return g_screen->paletteHash();
+}
+
+int ST_screenDiffRow(const uint8_t *layer, int y0) {
+	return g_screen->diffRow(layer, y0);
+}
+
+void ST_dumpPage(const uint8_t *page, FILE *fp) {
+	g_screen->dumpPage(page, fp);
 }

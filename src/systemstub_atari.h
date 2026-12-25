@@ -15,11 +15,11 @@
 extern "C" {
 #include <stdl/stdl.h>
 }
+#include <stdio.h>
 #include "systemstub.h"
+#include "st_palette.h"
 
-// No data members: the ST stub's fields keep the offsets they had
-// before this was split out of it.
-struct SystemStub_Atari : SystemStub {
+struct SystemStub_Atari : SystemStub, STPalette {
 	// What each screen's init does around it: STDL and the
 	// machine before it, the RAM and the machine in the log, and the
 	// joystick and pad bindings.
@@ -27,8 +27,20 @@ struct SystemStub_Atari : SystemStub {
 	void logMachine();
 	void initJoystick();
 
+	// What the game and its checks ask of the screen (intern.h and
+	// video_st.h declare the ST_ calls)
+	virtual int textRow(int y) { return y; }
+	virtual void beamSync() {}
+	virtual uint32_t paletteHash() const = 0;
+	virtual int diffRow(const uint8_t *layer, int y0) const = 0;
+	virtual void dumpPage(const uint8_t *page, FILE *fp) const = 0;
+
 	virtual bool hasWidescreen() const { return false; }
 	virtual void rumble(int low, int high, int ms) { STDL_PadRumble(0, low, high, ms); }
+	virtual void setPalette(const uint8_t *pal, int n);
+	virtual void getPalette(uint8_t *pal, int n);
+	virtual void setPaletteEntry(int i, const Color *c);
+	virtual void getPaletteEntry(int i, Color *c);
 	virtual void setOverscanColor(int i) {}
 	virtual void copyRectRgb24(int x, int y, int w, int h, const uint8_t *rgb) {}
 	virtual void zoomRect(int x, int y, int w, int h) {}
@@ -52,7 +64,9 @@ struct SystemStub_Atari : SystemStub {
 // the RAM the machine has, in K, looked at once (supervisor mode)
 int ST_ramK();
 
-SystemStub *SystemStub_STDL_create();
-SystemStub *SystemStub_Deep_create();
+// the screen that suits the machine, one of the two below
+SystemStub *SystemStub_Atari_create();
+SystemStub_Atari *SystemStub_STDL_create();
+SystemStub_Atari *SystemStub_Deep_create();
 
 #endif // SYSTEMSTUB_ATARI_H__

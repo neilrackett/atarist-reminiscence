@@ -73,7 +73,7 @@ void Graphics::drawLine(uint8_t color, const Point *pt1, const Point *pt2) {
 	int16_t octincr2 = delta1 * 2;
 	int16_t oct = delta1 * 2 - delta2;
 	if (delta2 >= 0) {
-		plotPoint(color, &pt);
+		drawPoint(color, &pt);
 		while (--delta2 >= 0) {
 			if (oct >= 0) {
 				pt.x += dxincr1;
@@ -84,7 +84,7 @@ void Graphics::drawLine(uint8_t color, const Point *pt1, const Point *pt2) {
 				pt.y += dyincr2;
 				oct += octincr2;
 			}
-			plotPoint(color, &pt);
+			drawPoint(color, &pt);
 		}
 	}
 }

@@ -13,7 +13,7 @@
  * into memory with the rest of the program. On a 2MB machine that is
  * memory the game needs.
  *
- * This file replaces those translation units in the ST build with the
+ * This file replaces those translation units in the Atari build with the
  * few entry points the engine links against. Nothing here is reached
  * with Amiga data: the constructors leave each player idle, and the
  * loaders are behind resource types the ST never detects. Keeping the
