@@ -3550,13 +3550,12 @@ void Game::handleInventory() {
 					// draw outline rectangle
 					static const uint8_t outline_color = 0xE7;
 #ifdef ATARIST
-					ST_hspan(_vid._frontLayer, 57, 56 + 9 * icon_spr_w - 2, 140, outline_color);
-					for (int y = 1; y < 5 * icon_spr_h - 1; ++y) {
-						ST_drawPoint(_vid._frontLayer, 56, 140 + y, outline_color);
-						ST_drawPoint(_vid._frontLayer, 56 + 9 * icon_spr_w - 1, 140 + y, outline_color);
-					}
-					ST_hspan(_vid._frontLayer, 57, 56 + 9 * icon_spr_w - 2, 140 + 5 * icon_spr_h - 1, outline_color);
-					_vid.markBlockAsDirty(56, 140, 9 * icon_spr_w, 5 * icon_spr_h, 1);
+					const int w = 9 * icon_spr_w, h = 5 * icon_spr_h;
+					ST_fillRect(_vid._frontLayer, 57, 140, w - 2, 1, outline_color);
+					ST_fillRect(_vid._frontLayer, 56, 141, 1, h - 2, outline_color);
+					ST_fillRect(_vid._frontLayer, 56 + w - 1, 141, 1, h - 2, outline_color);
+					ST_fillRect(_vid._frontLayer, 57, 140 + h - 1, w - 2, 1, outline_color);
+					_vid.markBlockAsDirty(56, 140, w, h, 1);
 #else
 					uint8_t *p = _vid._frontLayer + 140 * Video::GAMESCREEN_W + 56;
 					memset(p + 1, outline_color, 9 * icon_spr_w - 2);

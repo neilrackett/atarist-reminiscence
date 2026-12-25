@@ -10,7 +10,8 @@
 
 #include "deep_st.h"
 
-// a bank as a long of the two planes: the first bit's word, the second's
+// two bits of a colour, as a bank is, as a long of their two planes: the
+// first bit's word, the second's
 static const uint32_t kSel[4] = { 0, 0xFFFF0000u, 0x0000FFFFu, 0xFFFFFFFFu };
 
 // pixels [x & 15, 15] and [0, x & 15] of a group, both words of a long
@@ -168,8 +169,7 @@ void deepChunky(uint8_t *layer, const uint8_t *src, int pitch, int x, int y, int
 	}
 }
 
-void deepMasked(uint8_t *layer, const uint16_t *mask, int groups, int rows, int x, int y, bool under, int bank) {
-	const uint32_t sel = kSel[bank];
+void deepMark(uint8_t *layer, const uint16_t *mask, int groups, int rows, int x, int y) {
 	if (y < 0) {
 		mask -= y * groups;
 		rows += y;
@@ -178,56 +178,25 @@ void deepMasked(uint8_t *layer, const uint16_t *mask, int groups, int rows, int 
 	if (y + rows > kSTLayerH) {
 		rows = kSTLayerH - y;
 	}
-	if (rows <= 0) {
-		return;
-	}
 	const int phase = x & 15;
 	const int g0 = x >> 4;                       // may be off the left
 	// the layer's groups the mask's touch, one more when it is shifted
-	int first = 0, last = phase ? groups : groups - 1;
-	if (g0 < 0) {
-		first = -g0;
-	}
+	const int first = g0 < 0 ? -g0 : 0;
+	int last = phase ? groups : groups - 1;
 	if (g0 + last > kSTLayerW / 16 - 1) {
 		last = kSTLayerW / 16 - 1 - g0;
 	}
-	if (first > last) {
-		return;
-	}
-	uint32_t *p = deepPtr(layer, (g0 + first) << 4, y);
-	const uint16_t *pr = (const uint16_t *)(layer + kSTPlaneBytes + y * kSTPrioRowBytes) + g0 + first;
-	if (phase == 0) {
-		mask += first;
-		const int n = last - first + 1;
-		for (; --rows >= 0; p += kDeepRowBytes / 4, pr += kSTPrioRowBytes / 2, mask += groups) {
-			for (int g = 0; g < n; ++g) {
-				uint16_t m = (uint16_t)~mask[g];
-				if (under) {
-					m &= (uint16_t)~pr[g];
-				}
-				if (m == 0xFFFF) {
-					p[g] = sel;
-				} else if (m) {
-					put(p + g, twice(m), sel);
-				}
-			}
-		}
-		return;
-	}
-	for (; --rows >= 0; p += kDeepRowBytes / 4, pr += kSTPrioRowBytes / 2, mask += groups) {
+	uint16_t *pr = (uint16_t *)(layer + kSTPlaneBytes + y * kSTPrioRowBytes) + g0;
+	for (; --rows >= 0; pr += kSTPrioRowBytes / 2, mask += groups) {
 		uint32_t w = first ? (uint32_t)(uint16_t)~mask[first - 1] << 16 : 0;
-		for (int g = first; g <= last; ++g) {
+		for (int g = first; g <= last; ++g, w <<= 16) {
 			if (g < groups) {
 				w |= (uint16_t)~mask[g];
 			}
-			uint16_t m = (uint16_t)(w >> phase);
-			if (under) {
-				m &= (uint16_t)~pr[g - first];
-			}
+			const uint16_t m = (uint16_t)(w >> phase);
 			if (m) {
-				put(p + g - first, twice(m), sel);
+				pr[g] |= m;
 			}
-			w <<= 16;
 		}
 	}
 }
@@ -458,49 +427,125 @@ void deepClear(uint8_t *layer, int y0, int y1, int bank) {
 	}
 }
 
-// a colour's planes in pairs, as the layer's longs have them
-#define PAIR(v, a, b) ((((v) & (a)) ? 0xFFFF0000u : 0u) | (((v) & (b)) ? 0xFFFFu : 0u))
+// What a row's first group keeps left of pixel x & 15, and then what its
+// last keeps right of it: both words of a long.
+#define KEEP(m) ((uint32_t)(m) * 0x10001u)
+static const uint32_t kKeep[32] = {
+	KEEP(0x0000), KEEP(0x8000), KEEP(0xC000), KEEP(0xE000), KEEP(0xF000), KEEP(0xF800), KEEP(0xFC00), KEEP(0xFE00),
+	KEEP(0xFF00), KEEP(0xFF80), KEEP(0xFFC0), KEEP(0xFFE0), KEEP(0xFFF0), KEEP(0xFFF8), KEEP(0xFFFC), KEEP(0xFFFE),
+	KEEP(0x7FFF), KEEP(0x3FFF), KEEP(0x1FFF), KEEP(0x0FFF), KEEP(0x07FF), KEEP(0x03FF), KEEP(0x01FF), KEEP(0x00FF),
+	KEEP(0x007F), KEEP(0x003F), KEEP(0x001F), KEEP(0x000F), KEEP(0x0007), KEEP(0x0003), KEEP(0x0001), KEEP(0x0000)
+};
 
-void deepSpans(uint8_t *layer, const int16_t *spans, int rows, int xo, int y, int xlo, int xhi, uint8_t v) {
-	const uint32_t f0 = PAIR(v, 1, 2), f1 = PAIR(v, 4, 8), f2 = PAIR(v, 16, 32);
-	uint32_t *row = (uint32_t *)(layer + y * kSTRowBytes);
-	uint32_t *brow = deepPtr(layer, 0, y);
-	for (; --rows >= 0; row += kSTRowBytes / 4, brow += kDeepRowBytes / 4) {
-		int xa = *spans++ + xo;
-		int xb = *spans++ + xo;
-		if (xb > xhi) {
-			xb = xhi;
-		}
+// The rows of a shape, xl and xr each, from xo: the fill's three longs a
+// group. Half of a heavy scene's drawing is here, and most of that was a
+// Falcon fetching the C loop from ST-RAM again on every row: this one
+// stays in the 68030's 256 bytes of instruction cache. A group's long is
+// ((p ^ fill) & keep) ^ fill, one read and one write. The count is in
+// d1's high word while the low one is at work.
+extern "C" void deepRows(uint32_t *row, uint32_t *brow, const int16_t *spans, int xo, const uint32_t *keep,
+	uint32_t f0, uint32_t f1, uint32_t f2, int rows);
+#define ROWS_EDGE(keep) \
+	"move.l (%a1),%d0\n\t" \
+	"move.l 4(%a1),%d7\n\t" \
+	"eor.l %d4,%d0\n\t" \
+	"and.l " keep ",%d0\n\t" \
+	"eor.l %d4,%d0\n\t" \
+	"move.l %d0,(%a1)+\n\t" \
+	"eor.l %d5,%d7\n\t" \
+	"and.l " keep ",%d7\n\t" \
+	"eor.l %d5,%d7\n\t" \
+	"move.l (%a2),%d0\n\t" \
+	"move.l %d7,(%a1)+\n\t" \
+	"eor.l %d6,%d0\n\t" \
+	"and.l " keep ",%d0\n\t" \
+	"eor.l %d6,%d0\n\t" \
+	"move.l %d0,(%a2)+\n\t"
+__asm__(
+	"	.text\n	.even\n	.globl _deepRows\n_deepRows:\n\t"
+	"movem.l %d2-%d7/%a2-%a6,-(%sp)\n\t"
+	"movem.l 48(%sp),%a3-%a4\n\t"
+	"move.l 56(%sp),%a0\n\t"
+	"move.l 60(%sp),%a6\n\t"
+	"move.l 64(%sp),%a5\n\t"
+	"movem.l 68(%sp),%d4-%d6\n\t"
+	"move.l 80(%sp),%d1\n\t"
+	"subq.l #1,%d1\n"
+	"1:\t"
+	"swap %d1\n\t"
+	"move.w (%a0)+,%d0\n\t"
+	"add.w %a6,%d0\n\t"
+	"move.w (%a0)+,%d1\n\t"
+	"add.w %a6,%d1\n\t"
+	"cmp.w %d0,%d1\n\t"
+	"jblt 6f\n\t"                      /* clipped away */
+	"moveq #15,%d2\n\t"
+	"moveq #15,%d3\n\t"
+	"and.w %d0,%d2\n\t"
+	"and.w %d1,%d3\n\t"
+	"move.l (%a5,%d2.w*4),%d2\n\t"
+	"move.l 64(%a5,%d3.w*4),%d3\n\t"
+	"lsr.w #4,%d0\n\t"
+	"lsr.w #4,%d1\n\t"
+	"lea (%a3,%d0.w*8),%a1\n\t"
+	"lea (%a4,%d0.w*4),%a2\n\t"
+	"sub.w %d0,%d1\n\t"
+	"jbeq 4f\n\t"
+	ROWS_EDGE("%d2")
+	"jbra 3f\n"
+	"2:\t"
+	"move.l %d4,(%a1)+\n\t"
+	"move.l %d5,(%a1)+\n\t"
+	"move.l %d6,(%a2)+\n"
+	"3:\t"
+	"subq.w #1,%d1\n\t"
+	"jbne 2b\n\t"
+	"jbra 5f\n"
+	"4:\t"                              /* one group: both edges */
+	"or.l %d2,%d3\n"
+	"5:\t"
+	ROWS_EDGE("%d3")
+	"6:\t"
+	"lea 128(%a3),%a3\n\t"
+	"lea 64(%a4),%a4\n\t"
+	"swap %d1\n\t"
+	"dbra %d1,1b\n\t"
+	"movem.l (%sp)+,%d2-%d7/%a2-%a6\n\t"
+	"rts\n");
+
+// Rows with some of them outside [xlo, xhi], cut to it: one with none
+// inside comes out as one that ends before it starts
+static const int16_t *__attribute__((noinline)) clipRows(int16_t *in, const int16_t *spans, int rows, int xlo, int xhi) {
+	int16_t *d = in;
+	while (--rows >= 0) {
+		int xa = *spans++;
+		int xb = *spans++;
 		if (xa < xlo) {
 			xa = xlo;
 		}
-		if (xa > xb) {
-			continue;
+		if (xb > xhi) {
+			xb = xhi;
 		}
-		const int g = xa >> 4;
-		int n = (xb >> 4) - g;
-		uint32_t *p = row + g * 2;
-		uint32_t *b = brow + g;
-		uint32_t m = kFrom[xa & 15];
-		if (n != 0) {
-			put(p++, m, f0);
-			put(p++, m, f1);
-			put(b++, m, f2);
-			while (--n > 0) {
-				*p++ = f0;
-				*p++ = f1;
-				*b++ = f2;
-			}
-			m = 0xFFFFFFFFu;
-		}
-		m &= kTo[xb & 15];
-		put(p++, m, f0);
-		put(p, m, f1);
-		put(b, m, f2);
+		*d++ = (int16_t)xa;
+		*d++ = (int16_t)xb;
 	}
+	return in;
 }
 
-int deepSegHit(const void *key, int x, int y, uint8_t colour8) {
+static inline void fillRows(uint8_t *layer, const int16_t *spans, int rows, int xo, int y, uint8_t v) {
+	deepRows((uint32_t *)(layer + y * kSTRowBytes), deepPtr(layer, 0, y), spans, xo, kKeep,
+		kSel[v & 3], kSel[(v >> 2) & 3], kSel[v >> 4], rows);
+}
+
+void deepSpans(uint8_t *layer, const int16_t *spans, int rows, int xo, int y, int xlo, int xhi, bool clip, uint8_t v) {
+	int16_t in[kSTLayerH * 2];
+	if (clip) {
+		spans = clipRows(in, spans, rows, xlo - xo, xhi - xo);
+	}
+	fillRows(layer, spans, rows, xo, y, v);
+}
+
+static inline __attribute__((always_inline)) int segHit(const void *key, int x, int y, uint8_t colour8) {
 	SegCtx &c = g_segCtx;
 	const uint32_t k = (uint32_t)key;
 	const SegEntry *e = c.hash[(k ^ (k >> 8)) & (kSegBuckets - 1)];
@@ -511,8 +556,8 @@ int deepSegHit(const void *key, int x, int y, uint8_t colour8) {
 		return 0;
 	}
 	++c.hits;
-	const int xlo = x + e->xlo, xhi = x + e->xhi;
-	if (xhi < 0 || xlo > c.xmaxv) {
+	const int xlo = x + e->xlo, xhi = x + e->xhi, xmax = c.xmaxv;
+	if (xhi < 0 || xlo > xmax) {
 		return 1;
 	}
 	const int top = y + e->ytop;
@@ -528,9 +573,18 @@ int deepSegHit(const void *key, int x, int y, uint8_t colour8) {
 	if (xhi > c.bxhi) c.bxhi = (int16_t)xhi;
 	if (first < c.by0) c.by0 = (int16_t)first;
 	if (last > c.by1) c.by1 = (int16_t)last;
-	deepSpans(c.layer, (const int16_t *)(e + 1) + (first - top) * 2, last - first + 1, x + c.crx, c.cry + first,
-		(int)(c.lim >> 16), (int)(uint16_t)c.lim, c.remap[colour8]);
+	int16_t in[kSTLayerH * 2];
+	const int16_t *spans = (const int16_t *)(e + 1) + (first - top) * 2;
+	const int rows = last - first + 1;
+	if (xlo < 0 || xhi > xmax) {
+		spans = clipRows(in, spans, rows, -x, xmax - x);
+	}
+	fillRows(c.layer, spans, rows, x + c.crx, c.cry + first, c.remap[colour8]);
 	return 1;
+}
+
+int deepSegHit(const void *key, int x, int y, uint8_t colour8) {
+	return segHit(key, x, y, colour8);
 }
 
 int deepSegWalk(SegWalk *w) {
@@ -551,7 +605,7 @@ int deepSegWalk(SegWalk *w) {
 		w->alpha = (head & 0x4000) ? 0xFF : 0;
 		const uint8_t *verts = w->vdt + *(const uint16_t *)(w->vot + (head & 0x3FFF) * 2);
 		// a shadow, a point, a primitive new to the cache: the caller's
-		if (((head & 0x4000) && colour8 > 0xC7) || *verts == 0 || !deepSegHit(verts, px, py, colour8)) {
+		if (((head & 0x4000) && colour8 > 0xC7) || *verts == 0 || !segHit(verts, px, py, colour8)) {
 			w->verts = verts;
 			w->px = px;
 			w->py = py;

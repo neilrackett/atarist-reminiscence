@@ -218,7 +218,7 @@ extern bool g_stCutStats;
 // a set of counters as one log fragment
 void ST_perfFormat(const STPerf &p, char *buf, int len);
 
-// ST_hspan with the colour pre-remapped (see fillArea)
+// one row, the colour remapped already (see fillArea)
 void ST_hspanV(uint8_t *layer, int x1, int x2, int y, uint8_t v, bool setPrio);
 
 // walk a drawPolygon run list (y, then x1,x2 pairs, x1 < 0 ends) in
@@ -522,7 +522,6 @@ void ST_drawGlyph(uint8_t *layer, const uint8_t *src, int pitch, const uint8_t *
 	int x, int y, uint8_t colour8);
 
 void ST_fillRect(uint8_t *layer, int x, int y, int w, int h, uint8_t colour8);
-void ST_hspan(uint8_t *layer, int x1, int x2, int y, uint8_t colour8);
 void ST_hspanOrArea(uint8_t *layer, const int16_t *pts, int crx, int cry, int crw, uint8_t colour8);
 void ST_drawPoint(uint8_t *layer, int x, int y, uint8_t colour8);
 void ST_clearLayer(uint8_t *layer, uint8_t colour8);

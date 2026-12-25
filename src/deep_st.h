@@ -70,19 +70,21 @@ void deepTile(uint8_t *layer, int bx, int y, const uint8_t *cells, int bank);
 // a chunky sprite, as ST_drawSprite takes it; before its planes, whose
 // drawing may mark the priority plane this reads
 void deepChunky(uint8_t *layer, const uint8_t *src, int pitch, int x, int y, int w, int h, bool xflip, bool under, int bank);
-// a baked one: its mask, a bit set where the layer is kept
-void deepMasked(uint8_t *layer, const uint16_t *mask, int groups, int rows, int x, int y, bool under, int bank);
-// the same sprite, planes and bank in one pass; the shift is one
-// instruction here, so no copy shifted to its phase is wanted. It leaves
-// the priority plane as it is.
+// a baked one, planes and bank in one pass, its mask a bit set where the
+// layer is kept; the shift is one instruction here, so no copy shifted
+// to its phase is wanted. It leaves the priority plane as it is,
 void deepBlit(uint8_t *layer, const uint16_t *planes, const uint16_t *mask, int groups, int rows, int x, int y, bool under, int bank);
+// which this then sets where the sprite is, for one that claims it (what
+// kept it out has the plane set already)
+void deepMark(uint8_t *layer, const uint16_t *mask, int groups, int rows, int x, int y);
 // boxes of whole groups, layer to layer
 void deepCopyRows(uint8_t *dst, const uint8_t *src, int g, int y, int groups, int h);
 void deepClear(uint8_t *layer, int y0, int y1, int bank);
 
 // The cutscene polygon cache's drawing (video_st.cpp), planes and bank in
-// one pass: rows of spans from (xo, y), clipped to [xlo, xhi]
-void deepSpans(uint8_t *layer, const int16_t *spans, int rows, int xo, int y, int xlo, int xhi, uint8_t v);
+// one pass: rows of spans from (xo, y); with clip, some reach outside
+// [xlo, xhi]
+void deepSpans(uint8_t *layer, const int16_t *spans, int rows, int xo, int y, int xlo, int xhi, bool clip, uint8_t v);
 // segHit and segWalk over it, but for a bake's
 int deepSegHit(const void *key, int x, int y, uint8_t colour8);
 int deepSegWalk(SegWalk *w);

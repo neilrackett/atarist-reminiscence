@@ -974,15 +974,20 @@ static bool prioUnder(const uint8_t *layer, int g0, int g1, int y0, int y1) {
 	return false;
 }
 
-// Present one bake through STDL. The layer's mask is the game's priority
-// plane, so UNDER passes the sprite behind marked foreground and MARK
-// claims it - the semantics the chunky path gets from STDL_BlitIndexed8.
-// The sprite is whole and may hang off the layer: STDL clips it.
+// Present one bake, through STDL but on a TT or a Falcon. The layer's
+// mask is the game's priority plane, so UNDER passes the sprite behind
+// marked foreground and MARK claims it - the semantics the chunky path
+// gets from STDL_BlitIndexed8. The sprite is whole and may hang off the
+// layer: it is clipped there.
 static void blitRec(uint8_t *layer, Rec *r, int x, int y, bool respectPrio, bool setPrio, uint8_t colMask) {
 	const int dx = x + r->offG * 16;
 	const int dy = y + r->offY;
-	if (g_deepDraw && !setPrio) {
+	if (g_deepDraw) {
 		deepBlit(layer, recPlanes(r), recMask(r), r->useG, r->useH, dx, dy, respectPrio, deepBank(ST_getRemap()[colMask]));
+		if (setPrio) {
+			ST_prioTouchedRect(dx, dy, r->useG * 16, r->useH);
+			deepMark(layer, recMask(r), r->useG, r->useH, dx, dy);
+		}
 		return;
 	}
 	if (respectPrio && !setPrio) {
@@ -1055,10 +1060,6 @@ static void blitRec(uint8_t *layer, Rec *r, int x, int y, bool respectPrio, bool
 		++g_stPerf.blitPlainSh;
 	} else {
 		++g_stPerf.blitPlainAl;
-	}
-	if (g_deepDraw) {
-		// its bank, before a MARK moves the plane UNDER reads
-		deepMasked(layer, recMask(src), src->useG, src->useH, dstX, dy, respectPrio, deepBank(ST_getRemap()[colMask]));
 	}
 	STDL_BlitSurfaceEx(view, NULL, dst, &dr, f);
 }

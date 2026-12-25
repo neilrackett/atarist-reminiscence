@@ -1336,18 +1336,6 @@ static inline void fillGroupMasked(uint16_t *dst, uint16_t *prio,
 static void fillRowPtr(uint16_t *row, uint16_t *prow, int x, int x1,
 		uint16_t f0, uint16_t f1, uint16_t f2, uint16_t f3, bool setPrio);
 
-static void fillRow(uint8_t *layer, int x, int w, int y, uint8_t v, bool setPrio) {
-	int x1 = x + w - 1;
-	uint16_t *dst = groupPtr(layer, x, y);
-	uint16_t *prio = prioPtr(layer, x, y);
-	const uint16_t f0 = (v & 1) ? 0xFFFF : 0;
-	const uint16_t f1 = (v & 2) ? 0xFFFF : 0;
-	const uint16_t f2 = (v & 4) ? 0xFFFF : 0;
-	const uint16_t f3 = (v & 8) ? 0xFFFF : 0;
-	fillRowPtr(dst - (x >> 4) * 4, prio - (x >> 4), x, x1,
-		f0, f1, f2, f3, setPrio);
-}
-
 #ifdef __m68k__
 // The fill core, hand-written: gcc 4.6 compiled the C twin below to
 // 203 instructions with 22 stack references, and at ~3100 cycles per
@@ -2486,6 +2474,22 @@ static void fillRowPtr(uint16_t *row, uint16_t *prow, int x, int x1,
 }
 #endif
 
+// [x, x + w) of h rows from y, all of it on the layer
+static void fillRows(uint8_t *layer, int x, int w, int y, int h, uint8_t v, bool setPrio) {
+	const uint16_t f0 = (v & 1) ? 0xFFFF : 0;
+	const uint16_t f1 = (v & 2) ? 0xFFFF : 0;
+	const uint16_t f2 = (v & 4) ? 0xFFFF : 0;
+	const uint16_t f3 = (v & 8) ? 0xFFFF : 0;
+	uint16_t *row = groupPtr(layer, 0, y);
+	uint16_t *prow = prioPtr(layer, 0, y);
+	const int x1 = x + w - 1;
+	do {
+		fillRowPtr(row, prow, x, x1, f0, f1, f2, f3, setPrio);
+		row += kSTRowBytes / 2;
+		prow += kSTPrioRowBytes / 2;
+	} while (--h > 0);
+}
+
 void ST_fillRect(uint8_t *layer, int x, int y, int w, int h, uint8_t colour8) {
 	if (x < 0) { w += x; x = 0; }
 	if (y < 0) { h += y; y = 0; }
@@ -2497,31 +2501,10 @@ void ST_fillRect(uint8_t *layer, int x, int y, int w, int h, uint8_t colour8) {
 	ST_prioTouchedRect(x, y, w, h);
 	pageTouch(layer, x, x + w, y, y + h);
 	const uint8_t v = ST_getRemap()[colour8];
-	const bool setPrio = (colour8 & 0x80) != 0;
-	for (int j = 0; j < h; ++j) {
-		fillRow(layer, x, w, y + j, v, setPrio);
-	}
 	if (g_deepDraw) {
 		deepFillRect(layer, x, y, w, h, deepBank(v));
 	}
-}
-
-void ST_hspan(uint8_t *layer, int x1, int x2, int y, uint8_t colour8) {
-	if (y < 0 || y >= kSTLayerH) {
-		return;
-	}
-	if (x1 < 0) x1 = 0;
-	if (x2 >= kSTLayerW) x2 = kSTLayerW - 1;
-	if (x1 > x2) {
-		return;
-	}
-	ST_prioTouchedRect(x1, y, x2 - x1 + 1, 1);
-	pageTouch(layer, x1, x2 + 1, y, y + 1);
-	const uint8_t v = ST_getRemap()[colour8];
-	fillRow(layer, x1, x2 - x1 + 1, y, v, (colour8 & 0x80) != 0);
-	if (g_deepDraw) {
-		deepFillRect(layer, x1, y, x2 - x1 + 1, 1, deepBank(v));
-	}
+	fillRows(layer, x, w, y, h, v, (colour8 & 0x80) != 0);
 }
 
 // The whole polygon in one call: walks drawPolygon's run list
@@ -3407,7 +3390,8 @@ static bool deepPolygon(uint8_t *layer, const Point *pts, int n, uint8_t colour8
 		return true;
 	}
 	segSpans(spans, pts, n, imin, imax, xlo, xhi, ytop, ybot);
-	deepSpans(layer, spans + (first - ytop) * 2, last - first + 1, crx, cry + first, crx, crx + xmaxv, ST_getRemap()[colour8]);
+	deepSpans(layer, spans + (first - ytop) * 2, last - first + 1, crx, cry + first, crx, crx + xmaxv,
+		xlo < 0 || xhi > xmaxv, ST_getRemap()[colour8]);
 	return true;
 }
 
@@ -3489,7 +3473,7 @@ void ST_hspanV(uint8_t *layer, int x1, int x2, int y, uint8_t v, bool setPrio) {
 		return;
 	}
 	pageTouch(layer, x1, x2 + 1, y, y + 1);
-	fillRow(layer, x1, x2 - x1 + 1, y, v, setPrio);
+	fillRows(layer, x1, x2 - x1 + 1, y, 1, v, setPrio);
 	if (g_deepDraw) {
 		deepFillRect(layer, x1, y, x2 - x1 + 1, 1, deepBank(v));
 	}

@@ -84,7 +84,7 @@ struct SystemStub_Deep : SystemStub_Atari, STPalette {
 	void clearScreen();
 	void titleSlots();
 	void remapNow();
-	bool colours(STDL_Colour *c, int step);
+	void sendColours(int step);
 	void pushed(int b0, int b1, uint32_t m);
 	void setOnes(int p, int band, uint32_t m);
 	void catchUp();
@@ -104,7 +104,7 @@ void SystemStub_Deep::init(const char *title, int w, int h, bool fullscreen, int
 	initMachine();
 	logMachine();
 	_tt = STDL_GetMachineInfo()->is_tt;
-	STDL_UseResponsive(STDL_RESPONSIVE_COLOUR | STDL_RESPONSIVE_HEIGHT);
+	STDL_UseResponsive(STDL_RESPONSIVE_COLOUR | STDL_RESPONSIVE_HEIGHT | STDL_RESPONSIVE_PIXELS);
 	const bool three = g_options.screen_pages != 2;
 	_screen = STDL_SetVideoMode(kW, kH, 8, three ? (STDL_DOUBLEBUF | STDL_TRIPLEBUF) : STDL_DOUBLEBUF);
 	if (!_screen || _screen->format->BitsPerPixel != 8 || _screen->h < kH) {
@@ -269,26 +269,34 @@ void SystemStub_Deep::remapNow() {
 	}
 }
 
-// The registers' colours at step eighths; false if they are up already
-bool SystemStub_Deep::colours(STDL_Colour *c, int step) {
+// The picture's colours at step eighths, staged so that they go up with
+// the next page: from the first register that changes to the last
+void SystemStub_Deep::sendColours(int step) {
 	const bool cut = ST_cutscenePalMode();
-	bool moved = !_hwKnown;
-	for (int b = 0; b < 4; ++b) {
+	int lo = kColours, hi = -1;
+	STDL_Colour *h = _hwShown;
+	for (int b = 0, k = 0; b < 4; ++b) {
 		const Color *s = &_pal[(cut ? 12 + b : _slotOf[b]) * 16];
-		for (int i = 0; i < 16; ++i, ++c, ++s) {
-			c->r = (uint8_t)(s->r * step >> 3);
-			c->g = (uint8_t)(s->g * step >> 3);
-			c->b = (uint8_t)(s->b * step >> 3);
-			c->unused = 0;
-			const STDL_Colour &h = _hwShown[b * 16 + i];
-			moved |= c->r != h.r || c->g != h.g || c->b != h.b;
+		for (int i = 0; i < 16; ++i, ++k, ++h, ++s) {
+			const uint8_t cr = (uint8_t)(s->r * step >> 3);
+			const uint8_t cg = (uint8_t)(s->g * step >> 3);
+			const uint8_t cb = (uint8_t)(s->b * step >> 3);
+			if (cr != h->r || cg != h->g || cb != h->b || !_hwKnown) {
+				h->r = cr;
+				h->g = cg;
+				h->b = cb;
+				h->unused = 0;
+				if (hi < 0) {
+					lo = k;
+				}
+				hi = k;
+			}
 		}
 	}
-	if (moved) {
-		memcpy(_hwShown, c - kColours, sizeof(_hwShown));
-		_hwKnown = true;
+	_hwKnown = true;
+	if (hi >= 0) {
+		STDL_SetColours(_screen, _hwShown + lo, kBase + lo, hi - lo + 1);
 	}
-	return moved;
 }
 
 void SystemStub_Deep::setPalette(const uint8_t *pal, int n) {
@@ -488,10 +496,7 @@ void SystemStub_Deep::updateScreen(int shakeOffset) {
 	}
 	if (_hwDirty) {
 		_hwDirty = false;
-		STDL_Colour c[kColours];
-		if (colours(c, 8)) {
-			STDL_SetColours(_screen, c, kBase, kColours);   // staged: with the page
-		}
+		sendColours(8);
 	}
 	if (!_pushed) {
 		return;
@@ -509,10 +514,7 @@ void SystemStub_Deep::updateScreen(int shakeOffset) {
 
 void SystemStub_Deep::fadeScreen() {
 	for (int step = 7; step >= 0; --step) {
-		STDL_Colour c[kColours];
-		if (colours(c, step)) {
-			STDL_SetColours(_screen, c, kBase, kColours);
-		}
+		sendColours(step);
 		STDL_Delay(40);
 	}
 	clearScreen();

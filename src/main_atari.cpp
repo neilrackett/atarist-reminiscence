@@ -415,6 +415,7 @@ int main(int argc, char *argv[]) {
 		// 12517Hz, whose mixing a 68030 hardly feels. A Falcon is said
 		// to have no 6258Hz at all: that setting is its pause.
 		g_options.sound_quality = kSoundHigh;
+		g_options.palette_custom = false;      // 16 colours for an ST's screen
 	}
 	stub->init(g_caption, g->_vid._w, g->_vid._h, true, kWidescreenNone, false, &scalerParameters, 0);
 	g->run();
