@@ -218,9 +218,6 @@ extern bool g_stCutStats;
 // a set of counters as one log fragment
 void ST_perfFormat(const STPerf &p, char *buf, int len);
 
-// one row, the colour remapped already (see fillArea)
-void ST_hspanV(uint8_t *layer, int x1, int x2, int y, uint8_t v, bool setPrio);
-
 // walk a drawPolygon run list (y, then x1,x2 pairs, x1 < 0 ends) in
 // one call with incremental row pointers
 void ST_fillArea(uint8_t *layer, const int16_t *pts, int crx, int cry,
@@ -278,8 +275,9 @@ bool ST_segRecordDraw(const void *key, const void *pts, int n, int x, int y, uin
 bool ST_segRecordSpans(const void *key, int ox, int oy, int rows, const int16_t *spans,
 	int x, int y, uint8_t colour8);
 
-// fast path for opaque 3+-point non-flat polygons; returns false
-// when the caller must use the reference converter
+// an opaque polygon the cache does not take, scaled or rotated: the
+// rows the reference converter (Graphics::drawPolygonRef) fills, at the
+// cost of a walk; false when the caller must use that one
 bool ST_drawPolygonFast(uint8_t *layer, const void *pts, int n,
 		uint8_t colour8, int crx, int cry, int crw, int crh);
 

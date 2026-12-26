@@ -479,7 +479,7 @@ void Graphics::drawPolygon(uint8_t color, bool hasAlpha, const Point *pts, uint8
 	debug(DBG_VIDEO, "Graphics::drawPolygon()");
 #ifdef ATARIST
 	// alpha/shadow polygons keep the reference converter; everything
-	// else takes the port's fast rasteriser (video_st.cpp)
+	// else is filled by the port, the same rows (video_st.cpp)
 	if (!(hasAlpha && color > 0xC7)
 	    && ST_drawPolygonFast(_layer, pts, numPts, color,
 	                          _crx, _cry, _crw, _crh)) {

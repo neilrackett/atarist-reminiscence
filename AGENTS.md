@@ -45,8 +45,8 @@ Start and Options, the 30Hz deadline pacing in `updateTiming`, record and
 replay, the save format), `cutscene.cpp` (the frame skipper, shapes as
 sprites and their bakes, the per-frame stats and the `cutscene=` bench;
 its polygons and ellipses come from the cache in `video_st.cpp`, kept
-as each row's span and drawn by asm span cores, `segWalk` walking a
-shape's primitives), `graphics.cpp` (shadow fills and the ellipse
+as each row's span (`polySpans`, upstream's own rows) and drawn by asm
+span cores, `segWalk` walking a shape's primitives), `graphics.cpp` (shadow fills and the ellipse
 spans the cache keeps), `resource.cpp` (`UNPACKED\`, the bank arena, resident monster
 sprites), `video.cpp` (the room decode, the room cache, the block restore
 and the frame begin and end), `mixer.cpp` and `mod_player.cpp` (ProTracker
@@ -250,8 +250,11 @@ The tools:
 - `tools/cutbench/verify.sh TAG [REF]` hashes every drawn frame
   (`CUTHASH.BIN`), and the colours it was shown in (`CUTPAL.BIN`), over
   the intro, every level opening, a mid-level scene and the credits. It
-  compares them with run `REF`, by default `cref`, whose pixels are
-  r30's own: a cutscene change must match frame for frame. After every
+  compares them with run `REF`, by default `cref`, made in December 2026
+  from the first build with upstream's edges ("Upstream's edges",
+  below): a cutscene change must match frame for frame. The one before
+  it, `cref42`, has r30's pixels, which every release to
+  v0.5.6-atarist.42 drew. After every
   push the run also compares the screen with the page it came from, and
   its `CUTSCREEN` lines must say they agreed. The `cutscene=` option
   sets the text's colours as the game has them, before every scene but
@@ -525,13 +528,35 @@ average, more or fewer as a build's layout moved the addresses. With the
 walk that makes a new polygon's spans inlined again (600 cycles each as
 a call) the intro takes 2.1% less work on an ST.
 
+**Upstream's edges** (December 2026). The port's polygon walker took each
+edge where it crosses a row; upstream's converter covers what an edge
+crosses from half a row above to half a row below, so two shapes that
+share a shallow edge overlap. Without that they left a crack, a line of
+the jungle's green across Conrad's jacket in level 1's opening, on every
+machine and in every release since cutscenes had the walker. `polySpans`
+(`video_st.cpp`, assembler) makes upstream's rows now, for the cache, the
+shape sprites, the shapes that scale and rotate and a TT's or a Falcon's
+planes alike, and the edge-stepping fill with its 64 variants is gone.
+- Its rows are `Graphics::drawPolygonRef`'s, word for word, for all of
+  the 18,146 polygons in 62 scenes, run on an emulated ST, TT and Falcon.
+- On a TT, scenes 0x34 and 0x35 came out as upstream's desktop build
+  draws them, all 298 frames, pixel for pixel in RGB. In the others an
+  edge that starts above the picture can be a pixel off: upstream cuts
+  it at the top and starts again from a rounded place, where the cache's
+  rows are the whole shape's. Level 1's opening went from about 1,280
+  pixels a frame unlike upstream's to one.
+- It is less work, not more, over the bench's scenes and the credits: 2.1%
+  on an ST, 4.0% on a TT, 3.3% on a Falcon. The program is 11.8K smaller.
+
 Each of these was measured and left for later:
 
 1. **Rotating and zooming shapes** (`op_drawShapeScaleRotate`) are what
    drops frames in 0x39, 0x41 and 0x00: about 12K cycles a primitive
    before its rows - the transform about 5K, already 16-bit `muls.w`,
-   `ST_drawPolygonFast`'s C set-up about 3K, the walk about 3.4K. The
-   set-up and walk in asm might take 10-15% off those frames.
+   `ST_drawPolygonFast`'s C set-up about 3K, the walk about 3.4K (before
+   `polySpans`, which took 2.9% off 0x39 and 9.5% off 0x41 on an ST).
+   The set-up in asm, or a context a shape rather than a polygon, is
+   what is left.
 2. **A table-driven row header** in the span cores: about 25-30 of a
    row's ~364 cycles, about 2% of the intro.
 3. **The module tick** was about 4% of an STE with upstream's
@@ -678,9 +703,9 @@ on VGA with TOS 4.04, 4MB, no TT-RAM):
 **Correctness** was shown against `FBACK030.TOS`, which drew the Amiga's
 pixels: twenty replays' pictures, 20,260 frames, pixel for pixel in RGB,
 on a TT and on a Falcon on VGA and RGB. Cutscenes are the ST's pixels in
-the Amiga's colours: the two draw a polygon's edges a little differently,
-as they always had. The references `refh` and `cref` for a TT and a
-Falcon were made from that build.
+the Amiga's colours, and since "Upstream's edges" (above) upstream's
+pixels too. The reference `refh` for a TT and a Falcon was made from that
+build.
 
 **Testing it:**
 - `MACHINE=tt` and `MACHINE=falcon` go to `tools/bench/verify.sh` and

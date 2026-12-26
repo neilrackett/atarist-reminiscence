@@ -16,8 +16,8 @@ struct SegEntry {
 	const void *key;
 	SegEntry *next;
 	int16_t ytop, rows;          // relative to the shape's origin
-	int16_t xlo, xhi;            // vertex x extent, likewise
-	// rows spans follow: each row's xl <= xr (words, from the origin)
+	int16_t xlo, xhi;            // vertex x extent, likewise (xlo: see kSegGapXlo)
+	// rows spans follow: each row's xl and xr (words, from the origin)
 };
 // The table is the arena's first 4K. A bucket is the address's low bits
 // (a scene's vertex lists are 5 bytes and up apart, odd and even alike):

@@ -376,11 +376,11 @@ tools/cutbench/prof.sh OUT MACHINE SCENE       # a Hatari profile; prof.py OUT r
   scene and the credits with `replay_hash=true`. Every drawn frame's
   pixels go into `CUTHASH.BIN` and the colours it was shown in into
   `CUTPAL.BIN`, and it compares both with run `REF`, by default `cref`.
-  A change has to match every frame. On a TT and a Falcon `cref` is the
-  one build's as it first stood; on an ST its pixels are r30's own:
-  r30 built with nothing added but `cutscene=` and this hash. Its
-  colours are those of the first harness build's old-palette run
-  (`ab=0x20000`). A run with no `REF` yet becomes one.
+  A change has to match every frame. `cref` was made in December 2026,
+  from the first build that fills a polygon's rows as upstream does
+  ("Upstream's edges" in `AGENTS.md`). The one before it is `cref42`:
+  the pixels of every release up to v0.5.6-atarist.42. A run with no
+  `REF` yet becomes one.
 
 ## gemdrive/
 

@@ -1428,271 +1428,275 @@ __asm__(
 "    and.w  %d7,(%a1)+\n"
 "    rts\n"
 "\n"
-/* The polygon rasteriser. rs_run fills count rows between two
- * linear edges; rasterSeg wraps it for the C line path, polyWalk
- * drives it round a whole polygon, stepping the two vertex chains
- * itself - the C walker's per-segment call, state shuffle and
- * multiply cost about as much as the rows it asked for (a cutscene
- * row is under three groups wide on average, so the row overhead
- * is the whole cost and the fill is nearly free). All stepping
- * state lives in the caller's struct, advanced in place: fa/fb, row
- * and prio pointers walk on across segments. Inside, everything is
- * in registers. The edges carry the clip origin (crx) already, so
- * the clip is a packed constant; the end masks come from a table as
- * m:m longs so a partial group is one long op per plane pair. The
- * row body is generated per colour and priority mode (48 variants
- * from one macro): the shared header sorts and clips the span and
- * jumps into the variant, which does the left end group, an
- * unrolled run of full groups and the right end group straight-line
- * - no calls, no tests for a full end mask (an all-ones partial is
- * the same write, and rarer than the tests cost). Priority modes: 0
- * clears, 1 sets, 2 leaves the plane alone (cutscene pages, whose
- * plane nobody reads), 3 is 2 for a polygon that cannot need x
- * clipping. Modes 2 and 3 run on their own core (rs2/rs3) with the
- * freed priority registers holding what mode 0 keeps on the stack.
- * RasterState offsets: fa 0, sa 4, fb 8, sb 12, row 16, prow 20,
- * f01 24, f23 28, pv 32, lim 36 (xlo:xhi, clip-inclusive, crx
- * applied), fn 40 (colour nibble | prio mode << 4, 64 variants).
- * PolyState adds: pts 44, n 48, imax 52, ia 56, ib 60, ya 64, yb 68,
- * y 72, ylast 76, crx 80, recip 84 (n..crx as words in the low half),
- * rec 88 (non-zero: record each row's span there instead of filling -
- * mode 4, rs4_run).
- * regs: d0 f01, d1 f23, d5 pv, d6 lim, a2 variant entry,
- * a3 fa, a4 fb, a5 row, a6 prow; rs_run stack: ret, count, sa, sb
- * per row: d2 left mask (m:m), d3 ~m, d4 right mask, d7 full groups,
- * a0 group pointer, a1 priority pointer.
- * Page cores (modes 2, 3): a0 state, a1 group pointer, a6 sb,
- * d5 dbra count, sa read from the state; no stack arguments. */
+/* polySpans(pts, n, imin, out): a polygon's rows, the ones upstream's
+ * converter (Graphics::drawPolygonRef) fills, from its top row down
+ * and with no clip: x1, x2 a row, a word each. imin is the first of
+ * its highest points. Returns the rows, plus 0x10000 where one may
+ * hold nothing (x1 > x2, where two edges cross: 54 of the game's
+ * polygons), which only a clamped fill can take.
+ *
+ * Two chains leave the top point, one back through the list (the left
+ * edge) and one forward (the right), until they meet. An edge steps in
+ * 16.16 by an 8.8 slope, and starts half a step outwards where it
+ * leans out, half a pixel at least, so that a row covers what the edge
+ * crosses from half a row above it to half a row below. That overlap
+ * is what closes the crack between two shapes that share a shallow
+ * edge: a walker that took each edge where it meets the row left one
+ * across Conrad's jacket in level 1's opening (December 2026).
+ * Checked against upstream's rows over the game's 18,146 polygons.
+ *
+ * regs: d0 x1, d1 x2 (16.16), d2 and d3 their steps, d4 y, d5 points
+ * left between the chains, a0 the forward chain's next point, a1 the
+ * backward one's last, a2 out, a3 and a4 the list's ends, a5 not 0
+ * once the edges have crossed. */
 "    .even\n"
-/* load the fill registers from the state in a0 */
-".macro RS_LOAD\n"
-"    move.l (%a0),%a3\n"             /* fa */
-"    move.l 8(%a0),%a4\n"            /* fb */
-"    move.l 16(%a0),%a5\n"           /* row  */
-"    move.l 20(%a0),%a6\n"           /* prow */
-"    move.l 24(%a0),%d0\n"           /* f01  */
-"    move.l 28(%a0),%d1\n"           /* f23  */
-"    move.l 32(%a0),%d5\n"           /* pv   */
-"    move.l 36(%a0),%d6\n"           /* lim  */
-"    move.l 40(%a0),%d2\n"           /* fn   */
-"    add.w  %d2,%d2\n"
-"    lea    rs_mtab(%pc),%a1\n"
-"    move.w (%a1,%d2.w),%d2\n"
-"    lea    (%a1,%d2.w),%a2\n"
-".endm\n"
-/* write the walk back to the state in a0 */
-/* write the walk back to the state in a0 (prow is not kept: nothing
- * reads it after the last row) */
-".macro RS_STORE\n"
-"    move.l %a3,(%a0)\n"
-"    move.l %a4,8(%a0)\n"
-"    move.l %a5,16(%a0)\n"
-".endm\n"
-"_rasterSeg:\n"                      /* (state, count) */
-"    movem.l %d2-%d7/%a2-%a6,-(%sp)\n"
-"    move.l 48(%sp),%a0\n"
-"    RS_LOAD\n"
-"    move.b 43(%a0),%d2\n"           /* prio mode 2/3: the page core */
-"    btst   #5,%d2\n"
-"    bne.s  rseg_page\n"
-"    move.l 12(%a0),-(%sp)\n"        /* sb */
-"    move.l 4(%a0),-(%sp)\n"         /* sa */
-"    move.l 60(%sp),-(%sp)\n"        /* count */
-"    bsr    rs_run\n"
-"    lea    12(%sp),%sp\n"
-"    move.l 48(%sp),%a0\n"
-"    bra.s  rseg_out\n"
-"rseg_page:\n"
-"    move.l 12(%a0),%a6\n"           /* sb */
-"    move.l 52(%sp),%d5\n"           /* count */
-"    subq.w #1,%d5\n"
-"    btst   #4,%d2\n"
-"    bne.s  1f\n"
-"    bsr    rs2_run\n"
-"    bra.s  rseg_out\n"
-"1:  bsr    rs3_run\n"
-"rseg_out:\n"
-"    RS_STORE\n"
-"    movem.l (%sp)+,%d2-%d7/%a2-%a6\n"
-"    rts\n"
-/* edge step: dx in d3, dy in d7 (1..), 16.16 result in d2; a0 = state.
- * dy of 1 and 2 are shifts, up to 255 a 16x16 multiply by the
- * reciprocal table (exact to under 0.005 pixel per row, and every
- * edge change reloads the exact vertex), taller than that a divide
- * at 8.8 (rare - taller than the clip). Clobbers a1. */
-".macro RS_STEP\n"
-"    cmp.w  #256,%d7\n"
-"    bcc.s  7f\n"
-"    move.w %d3,%d2\n"
-"    swap   %d2\n"
-"    clr.w  %d2\n"                   /* dx << 16 */
-"    cmp.w  #2,%d7\n"
+/* the slope for dx (d7.w) over dy (d6.w, 1 up) as upstream has it,
+ * 8.8 cut towards zero, as 16.16. One steeper than 8.8 holds is taken
+ * in whole pixels: the game has none. */
+".macro PS_STEP step\n"
+"    cmp.w  #2,%d6\n"
 "    bhi.s  6f\n"
-"    bcs.s  8f\n"                    /* dy 1 */
-"    asr.l  #1,%d2\n"                /* dy 2 */
+"    move.w %d7,\\step\n"
+"    swap   \\step\n"
+"    clr.w  \\step\n"
+"    cmp.w  #1,%d6\n"
+"    beq.s  8f\n"
+"    asr.l  #1,\\step\n"
 "    bra.s  8f\n"
-"6:  move.l 84(%a0),%a1\n"
-"    add.w  %d7,%d7\n"
-"    move.w %d3,%d2\n"
-"    muls.w (%a1,%d7.w),%d2\n"
+"6:  ext.l  %d7\n"
+"    lsl.l  #8,%d7\n"
+"    divs.w %d6,%d7\n"
+"    bvs.s  7f\n"
+"    ext.l  %d7\n"
+"    lsl.l  #8,%d7\n"
+"    move.l %d7,\\step\n"
 "    bra.s  8f\n"
-"7:  move.w %d3,%d2\n"
-"    ext.l  %d2\n"
-"    lsl.l  #8,%d2\n"
-"    divs.w %d7,%d2\n"
-"    ext.l  %d2\n"
-"    lsl.l  #8,%d2\n"
+"7:  asr.l  #8,%d7\n"
+"    divs.w %d6,%d7\n"
+"    swap   %d7\n"
+"    clr.w  %d7\n"
+"    move.l %d7,\\step\n"
 "8:\n"
 ".endm\n"
-/* advance chain a (backwards through the vertices) or b (forwards)
- * while its edge has ended at or above y (d4): reload the exact
- * vertex and the step for the next edge. a1 = pts. */
-".macro RS_CHAIN idx,yend,step,dir\n"
-"1:  cmp.w  \\yend(%a0),%d4\n"
-"    blt    9f\n"                    /* yend > y: edge still running */
-"    move.w \\idx(%a0),%d2\n"
-"    cmp.w  54(%a0),%d2\n"           /* imax: chain done */
-"    beq.s  9f\n"
-"    move.w %d2,%d3\n"
-"    .if \\dir < 0\n"
-"    subq.w #1,%d3\n"
-"    bpl.s  2f\n"
-"    move.w 50(%a0),%d3\n"           /* n */
-"    subq.w #1,%d3\n"
-"    .else\n"
-"    addq.w #1,%d3\n"
-"    cmp.w  50(%a0),%d3\n"
+/* the forward chain's next edge that goes down: its start in d1, its
+ * step in d3 (kept when there is none left) */
+".macro PS_FORWARD\n"
+"    move.l (%a0)+,%d1\n"            /* x:y */
+"    move.w %d1,%d4\n"
+"1:  cmp.l  %a4,%a0\n"
 "    bne.s  2f\n"
-"    moveq  #0,%d3\n"
-"    .endif\n"
-"2:  move.w %d3,\\idx(%a0)\n"
-"    move.l 44(%a0),%a1\n"
-"    lsl.w  #2,%d2\n"
-"    lsl.w  #2,%d3\n"
-"    move.w 2(%a1,%d3.w),%d7\n"      /* pts[j].y */
-"    move.w %d7,\\yend(%a0)\n"
-"    sub.w  2(%a1,%d2.w),%d7\n"      /* dy */
-"    move.w (%a1,%d2.w),%d2\n"       /* pts[i].x */
-"    move.w (%a1,%d3.w),%d3\n"
-"    sub.w  %d2,%d3\n"               /* dx */
-"    add.w  82(%a0),%d2\n"           /* + crx */
-"    swap   %d2\n"
-"    clr.w  %d2\n"
-"    .if \\dir < 0\n"
-"    move.l %d2,%a3\n"
-"    .else\n"
-"    move.l %d2,%a4\n"
-"    .endif\n"
-"    moveq  #0,%d2\n"
-"    tst.w  %d7\n"
-"    ble.s  3f\n"
-"    RS_STEP\n"
-"3:  move.l %d2,\\step(%a0)\n"
-"    bra    1b\n"
+"    move.l %a3,%a0\n"
+"2:  subq.w #1,%d5\n"
+"    move.l (%a0),%d7\n"
+"    move.w %d7,%d6\n"
+"    sub.w  %d4,%d6\n"               /* dy */
+"    bgt.s  3f\n"
+"    tst.w  %d5\n"
+"    ble.s  4f\n"
+"    move.l %d7,%d1\n"
+"    addq.l #4,%a0\n"
+"    bra.s  1b\n"
+"3:  swap   %d7\n"
+"    swap   %d1\n"
+"    sub.w  %d1,%d7\n"               /* dx */
+"    swap   %d1\n"
+"    PS_STEP %d3\n"
+"4:  clr.w  %d1\n"
+".endm\n"
+/* and the backward chain's, in d0 and d2 */
+".macro PS_BACK\n"
+"    move.l (%a1),%d0\n"
+"    move.w %d0,%d4\n"
+"1:  cmp.l  %a3,%a1\n"
+"    bne.s  2f\n"
+"    move.l %a4,%a1\n"
+"2:  subq.w #1,%d5\n"
+"    move.l -(%a1),%d7\n"
+"    move.w %d7,%d6\n"
+"    sub.w  %d4,%d6\n"
+"    bgt.s  3f\n"
+"    tst.w  %d5\n"
+"    ble.s  4f\n"
+"    move.l %d7,%d0\n"
+"    bra.s  1b\n"
+"3:  swap   %d7\n"
+"    swap   %d0\n"
+"    sub.w  %d0,%d7\n"
+"    swap   %d0\n"
+"    PS_STEP %d2\n"
+"4:  clr.w  %d0\n"
+".endm\n"
+/* half a step of an edge that leans right (or is upright), half a
+ * pixel at least; and of one that leans left, for which upstream's
+ * least is half a pixel right */
+".macro PS_HALFR step,x\n"
+"    move.l \\step,%d6\n"
+"    cmp.l  #0x10000,%d6\n"
+"    bgt.s  1f\n"
+"    move.l #0x10000,%d6\n"
+"1:  asr.l  #1,%d6\n"
+"    add.l  %d6,\\x\n"
+".endm\n"
+".macro PS_HALFL step,x\n"
+"    move.l \\step,%d6\n"
+"    cmp.l  #-0x10000,%d6\n"
+"    blt.s  1f\n"
+"    move.l #0x10000,%d6\n"
+"1:  asr.l  #1,%d6\n"
+"    add.l  %d6,\\x\n"
+".endm\n"
+".macro PS_PUT\n"
+"    move.l %d0,%d7\n"
+"    swap   %d1\n"
+"    move.w %d1,%d7\n"
+"    swap   %d1\n"
+"    move.l %d7,(%a2)+\n"
+".endm\n"
+".macro PS_ROW\n"
+"    cmp.l  %d1,%d0\n"
+"    ble.s  1f\n"
+"    addq.l #1,%a5\n"
+"1:  PS_PUT\n"
+".endm\n"
+/* the rows down to d6. The edges are straight, so if they cross they are
+ * crossed at the first row or past the last. */
+".macro PS_ROWS\n"
+"    sub.w  %d4,%d6\n"
+"    ble.s  9f\n"
+"    add.w  %d6,%d4\n"
+"    cmp.l  %d1,%d0\n"
+"    ble.s  1f\n"
+"    addq.l #1,%a5\n"
+"1:  subq.w #1,%d6\n"
+"2:  PS_PUT\n"
+"    add.l  %d2,%d0\n"
+"    add.l  %d3,%d1\n"
+"    dbra   %d6,2b\n"
+"    cmp.l  %d1,%d0\n"
+"    ble.s  9f\n"
+"    addq.l #1,%a5\n"
 "9:\n"
 ".endm\n"
-/* The segment loop: step both chains to the row y, fill up to the
- * nearer edge end (or the clip bottom), repeat. Mode 0 is the
- * priority-plane core with its stack arguments and a0 free-running
- * (the state pointer is reloaded from the frame); modes 2 and 3 are
- * the page cores, which keep a0. d4 = y throughout. */
-".macro PW_LOOP mode\n"
-"pw\\mode\\()_seg:\n"
-"    .if \\mode==0\n"
-"    move.l 48(%sp),%a0\n"
-"    .endif\n"
-"    move.w 74(%a0),%d4\n"           /* y */
-"    RS_CHAIN 58,66,4,-1\n"
-"    RS_CHAIN 62,70,12,1\n"
-"    .if \\mode!=0\n"
-"    move.l 12(%a0),%a6\n"           /* sb (chain b may have moved) */
-"    .endif\n"
-"    move.w 66(%a0),%d2\n"           /* stop = min(ya, yb) */
-"    cmp.w  70(%a0),%d2\n"
-"    ble.s  1f\n"
-"    move.w 70(%a0),%d2\n"
-"1:  move.w 78(%a0),%d3\n"           /* ylast */
-"    cmp.w  %d3,%d2\n"
-"    ble.s  2f\n"
-"    move.w %d3,%d2\n"
-"    addq.w #1,%d2\n"
-"2:  cmp.w  %d4,%d2\n"
-"    bgt.s  3f\n"
-"    move.w %d4,%d2\n"               /* stop <= y: one row */
-"    addq.w #1,%d2\n"
-"3:  sub.w  %d4,%d2\n"               /* count */
-"    tst.w  %d4\n"
-"    bpl.s  5f\n"
-"    move.w %d4,%d3\n"               /* above the clip: step without */
-"    neg.w  %d3\n"                   /* drawing, min(count, -y) rows */
-"    cmp.w  %d2,%d3\n"
-"    ble.s  4f\n"
+"    .globl _polySpans\n"
+"_polySpans:\n"
+"    movem.l %d2-%d7/%a2-%a5,-(%sp)\n"
+"    move.l 44(%sp),%a3\n"           /* pts */
+"    move.l 48(%sp),%d5\n"           /* n */
+"    move.l 52(%sp),%d0\n"           /* imin */
+"    move.l 56(%sp),%a2\n"           /* out */
+"    move.w %d5,%d1\n"
+"    lsl.w  #2,%d1\n"
+"    lea    (%a3,%d1.w),%a4\n"
+"    lsl.w  #2,%d0\n"
+"    lea    (%a3,%d0.w),%a0\n"
+"    move.l %a0,%a1\n"
+"    sub.l  %a5,%a5\n"
+"    moveq  #0,%d2\n"
+"    moveq  #0,%d3\n"
+"ps_both:\n"                         /* both chains start an edge here */
+"    PS_FORWARD\n"
+"    tst.w  %d5\n"
+"    bgt.s  1f\n"
+"    move.l (%a1),%d0\n"             /* they have met: a flat bottom */
+"    clr.w  %d0\n"
+"    bra    ps_last\n"
+"1:  PS_BACK\n"
+"    tst.l  %d2\n"
+"    bpl.s  2f\n"
+"    PS_HALFL %d2,%d0\n"
+"2:  tst.l  %d3\n"
+"    bmi.s  2f\n"
+"    PS_HALFR %d3,%d1\n"
+"2:  PS_ROW\n"
+"    addq.w #1,%d4\n"
+"    tst.l  %d2\n"
+"    bpl.s  2f\n"
+"    add.l  %d2,%d0\n"
+"    bra.s  3f\n"
+"2:  PS_HALFR %d2,%d0\n"
+"3:  tst.l  %d3\n"
+"    bmi.s  2f\n"
+"    add.l  %d3,%d1\n"
+"    bra.s  ps_loop\n"
+"2:  PS_HALFL %d3,%d1\n"
+"ps_loop:\n"                         /* to whichever edge ends first */
+"    move.w 2(%a1),%d6\n"
+"    tst.w  %d5\n"
+"    ble    ps_end\n"
+"    cmp.w  2(%a0),%d6\n"
+"    blt    ps_back\n"
+"    bgt    ps_fwd\n"
+"    PS_ROWS\n"
+"    bra    ps_both\n"
+"ps_fwd:\n"
+"    move.w 2(%a0),%d6\n"
+"    PS_ROWS\n"
+"    PS_FORWARD\n"
+"    tst.l  %d3\n"
+"    bmi.s  2f\n"
+"    PS_HALFR %d3,%d1\n"
+"    bra    ps_loop\n"
+"2:  PS_ROW\n"
+"    addq.w #1,%d4\n"
+"    PS_HALFL %d3,%d1\n"
+"    add.l  %d2,%d0\n"
+"    bra    ps_loop\n"
+"ps_back:\n"
+"    PS_ROWS\n"
+"    PS_BACK\n"
+"    tst.l  %d2\n"
+"    bpl.s  2f\n"
+"    PS_HALFL %d2,%d0\n"
+"    bra    ps_loop\n"
+"2:  PS_ROW\n"
+"    addq.w #1,%d4\n"
+"    PS_HALFR %d2,%d0\n"
+"    add.l  %d3,%d1\n"
+"    bra    ps_loop\n"
+"ps_end:\n"                          /* met: to the point, and its row */
+"    cmp.w  %d4,%d6\n"
+"    blt.s  ps_done\n"
+"    PS_ROWS\n"
+"    move.l (%a1),%d0\n"
+"    clr.w  %d0\n"
+"    move.l %d0,%d1\n"
+"ps_last:\n"                         /* half a step back along each edge */
+"    cmp.l  #0x10000,%d2\n"
+"    blt.s  1f\n"
+"    asr.l  #1,%d2\n"
+"    sub.l  %d2,%d0\n"
+"1:  tst.l  %d3\n"
+"    bpl.s  1f\n"
+"    asr.l  #1,%d3\n"
+"    sub.l  %d3,%d1\n"
+"1:  PS_ROW\n"
+"ps_done:\n"
+"    move.l %a2,%d0\n"
+"    sub.l  56(%sp),%d0\n"
+"    lsr.l  #2,%d0\n"
+"    move.l %a5,%d1\n"
+"    beq.s  1f\n"
+"    move.w %d0,%d1\n"               /* the edges crossed: by a pixel? */
+"2:  subq.w #1,%d1\n"
+"    bmi.s  1f\n"
+"    move.l -(%a2),%d2\n"
 "    move.w %d2,%d3\n"
-"4:  sub.w  %d3,%d2\n"
-"    add.w  %d3,%d4\n"
-"    subq.w #1,%d3\n"
-"6:  add.l  4(%a0),%a3\n"
-"    .if \\mode==0\n"
-"    add.l  12(%a0),%a4\n"
-"    lea    32(%a6),%a6\n"
-"    .else\n"
-"    add.l  %a6,%a4\n"
-"    .endif\n"
-"    lea    128(%a5),%a5\n"
-"    dbra   %d3,6b\n"
-"5:  tst.w  %d2\n"
-"    ble.s  7f\n"
-"    add.w  %d2,%d4\n"
-"    move.w %d4,74(%a0)\n"           /* y += count */
-"    .if \\mode==0\n"
-"    move.l 12(%a0),-(%sp)\n"        /* sb */
-"    move.l 4(%a0),-(%sp)\n"         /* sa */
-"    ext.l  %d2\n"
-"    move.l %d2,-(%sp)\n"            /* count */
-"    bsr    rs_run\n"
-"    lea    12(%sp),%sp\n"
-"    move.l 48(%sp),%a0\n"
-"    .else\n"
-"    move.w %d2,%d5\n"
-"    subq.w #1,%d5\n"
-"    bsr    rs\\mode\\()_run\n"
-"    .endif\n"
-"    move.w 74(%a0),%d4\n"
-"7:  move.w %d4,74(%a0)\n"
-"    cmp.w  78(%a0),%d4\n"
-"    ble    pw\\mode\\()_seg\n"      /* y <= ylast */
-"    bra    pw_out\n"
-".endm\n"
-"_polyWalk:\n"                       /* (state) */
-"    movem.l %d2-%d7/%a2-%a6,-(%sp)\n"
-"    move.l 48(%sp),%a0\n"
-"    RS_LOAD\n"
-"    tst.l  88(%a0)\n"                 /* rec: record, don't fill */
-"    bne    pw4_seg\n"
-"    move.b 43(%a0),%d2\n"
-"    btst   #5,%d2\n"
-"    beq    pw0_seg\n"
-"    btst   #4,%d2\n"
-"    bne    pw3_seg\n"
-"    PW_LOOP 2\n"
-"    PW_LOOP 3\n"
-"    PW_LOOP 0\n"
-"    PW_LOOP 4\n"
-"pw_out:\n"
-"    RS_STORE\n"
-"    movem.l (%sp)+,%d2-%d7/%a2-%a6\n"
-"    rts\n"
-/* the row's two edges' x from the 16.16 edges, sorted: d2 <= d3 */
-".macro RS_EDGES\n"
-"    move.l %a3,%d2\n"
-"    move.l %a4,%d3\n"
 "    swap   %d2\n"
-"    swap   %d3\n"
 "    cmp.w  %d3,%d2\n"
-"    ble.s  1f\n"
-"    exg    %d2,%d3\n"
-"1:\n"
-".endm\n"
+"    ble.s  2b\n"
+"    bset   #16,%d0\n"
+"1:  movem.l (%sp)+,%d2-%d7/%a2-%a5\n"
+"    rts\n"
+/* The fill. A row's span is clamped, its two end masks looked up as m:m
+ * longs, so that a part-covered group is one long op a plane pair, and
+ * the header jumps into the colour's own variant: the left end group,
+ * an unrolled run of full ones, and the right end, straight-line. A
+ * cutscene row is under three groups wide on average, so the header is
+ * most of its cost.
+ * regs: d0 f01, d1 f23, d6 lim, a2 variant entry, a5 row; per row d2
+ * left mask (m:m), d3 ~m, d4 right mask, d7 full groups; a bake's (mode
+ * 1) a0 group pointer, a1 priority pointer, a6 prow; a page's a1 group
+ * pointer. */
 /* the span to the clip (d6 = xlo:xhi); to skip when nothing is left */
 ".macro RS_CLAMP skip\n"
 "    cmp.w  %d6,%d3\n"               /* xhi */
@@ -1706,7 +1710,7 @@ __asm__(
 "    cmp.w  %d3,%d2\n"
 "    bgt.s  \\skip\n"
 ".endm\n"
-/* the priority modes' row (0, 1): a0 the group pointer, a1 the
+/* a bake's row (mode 1): a0 the group pointer, a1 the
  * priority word's, a6 prow; into the variant at a2 */
 ".macro RS_PRIO_BODY\n"
 "    move.w %d2,%d4\n"
@@ -1744,27 +1748,9 @@ __asm__(
 "    add.w  %a4,%d2\n"
 "    add.w  %a4,%d3\n"
 ".endm\n"
-/* count rows from the registers; stack: ret, count, sa, sb */
-"rs_run:\n"
-"rs_row:\n"
-"    RS_EDGES\n"
-"    RS_CLAMP rs_skip\n"
-"    RS_PRIO_BODY\n"
-"rs_skip:\n"
-"    add.l  8(%sp),%a3\n"            /* fa += sa */
-"    add.l  12(%sp),%a4\n"           /* fb += sb */
-"    lea    128(%a5),%a5\n"          /* row += one line */
-"    lea    32(%a6),%a6\n"           /* prow += one line */
-"    subq.l #1,4(%sp)\n"
-"    bne    rs_row\n"
-"    rts\n"
-"\n"
-/* The page cores (modes 2 and 3): no priority plane, so a1 is the
- * group pointer, a6 the b step, d5 the dbra count and a0 stays the
- * state - nothing on the stack, and the row tail is a dbra. Mode 3
- * is for a polygon whose vertices all lie inside the clip: its rows
- * cannot need clamping, so the header skips the four compares. */
-".macro RS_PAGE_BODY tofs=20\n"
+/* a page's row (modes 2 and 3): no priority plane, as nothing reads a
+ * cutscene page's */
+".macro RS_PAGE_BODY\n"
 "    move.w %d2,%d4\n"
 "    asr.w  #4,%d4\n"                /* g0 */
 "    move.w %d3,%d7\n"
@@ -1789,61 +1775,15 @@ __asm__(
 "    not.l  %d3\n"
 "    jmp    (%a2)\n"                 /* left end, run, right end */
 "8:  and.l  %d2,%d4\n"               /* one group: m = lm & rm */
-"    jmp    -\\tofs(%a2)\n"         /* the variant's right end alone */
+"    jmp    -26(%a2)\n"         /* the variant's right end alone */
 ".endm\n"
-"rs2_run:\n"
-"rs2_row:\n"
-"    RS_EDGES\n"
-"    RS_CLAMP rs2_skip\n"
-"    RS_PAGE_BODY\n"
-"rs2_skip:\n"
-"    add.l  4(%a0),%a3\n"            /* fa += sa */
-"    add.l  %a6,%a4\n"               /* fb += sb */
-"    lea    128(%a5),%a5\n"          /* row += one line */
-"    dbra   %d5,rs2_row\n"
-"    rts\n"
-"rs3_run:\n"
-"rs3_row:\n"
-"    RS_EDGES\n"
-"    RS_PAGE_BODY\n"
-"rs3_skip:\n"
-"    add.l  4(%a0),%a3\n"
-"    add.l  %a6,%a4\n"
-"    lea    128(%a5),%a5\n"
-"    dbra   %d5,rs3_row\n"
-"    rts\n"
-/* The record core (mode 4, see segRecord): a page core's calling
- * convention, but instead of filling its rows it appends each row's
- * span - the two edges' x as the row header sorts them - at the
- * state's rec pointer (offset 88), stepping the edges as a fill
- * would. */
-"rs4_run:\n"
-"    move.l 88(%a0),%a1\n"
-"1:  move.l %a3,%d2\n"
-"    move.l %a4,%d3\n"
-"    swap   %d2\n"
-"    swap   %d3\n"
-"    cmp.w  %d3,%d2\n"
-"    ble.s  2f\n"
-"    exg    %d2,%d3\n"
-"2:  move.w %d2,(%a1)+\n"
-"    move.w %d3,(%a1)+\n"
-"    add.l  4(%a0),%a3\n"
-"    add.l  %a6,%a4\n"
-"    dbra   %d5,1b\n"
-"    move.l %a1,88(%a0)\n"
-"    rts\n"
-/* The span cores: a recorded polygon is its rows' spans (rs4_run),
- * so a replay reads each row's two x where the edge cores step two
- * 16.16 edges, and there are no segments to set up - the per-segment
- * set-up cost a third as much as the rows of a cached polygon. sp_go
- * (segHit's) fills d7 rows (1..) from the spans at a3 for fn in d2
- * (colour | mode << 4): d0/d1 fill, d6 lim, a4 xo, a5 row, a6 prow
- * (a bake), a0 the context (pv at 0, see SegCtx). Page modes 2 and 3: d5 the dbra count and
- * a6 the header, which each variant's tail loops back to (sp_mtab,
+/* sp_go (segHit's) fills d7 rows (1..) from the spans at a3 for fn in
+ * d2 (colour | mode << 4): d0/d1 fill, d6 lim, a4 xo, a5 row, a6 prow
+ * (a bake), a0 the context (pv at 0, see SegCtx). Page modes 2 and 3,
+ * 3 for a polygon that cannot need clamping: d5 the dbra count and a6
+ * the header, which each variant's tail loops back to (sp_mtab,
  * SP_ROW). Mode 1, a shape sprite's bake, marks coverage in the
- * priority plane like rs_run, with its row count in d7's high word
- * (sp1_mtab); mode 0 never reaches the cache (cutscene pages). */
+ * priority plane, with its row count in d7's high word (sp1_mtab). */
 "sp_go:\n"
 "    moveq  #15,%d3\n"
 "    and.w  %d2,%d3\n"
@@ -1882,14 +1822,14 @@ __asm__(
 "sp2_row:\n"                          /* clamped to the clip */
 "    SP_SPAN\n"
 "    RS_CLAMP sp2_skip\n"
-"    RS_PAGE_BODY 26\n"
+"    RS_PAGE_BODY\n"
 "sp2_skip:\n"
 "    lea    128(%a5),%a5\n"
 "    dbra   %d5,sp2_row\n"
 "    rts\n"
 "sp3_row:\n"                          /* inside it: nothing to clamp */
 "    SP_SPAN\n"
-"    RS_PAGE_BODY 26\n"
+"    RS_PAGE_BODY\n"
 /* segHit(key, x, y, colour8): a cached polygon drawn start to finish -
  * the lookup, the clipping, and the spans - where a C path's setup
  * cost as much as the fill. 0 when the key is not cached (the caller
@@ -1930,6 +1870,7 @@ __asm__(
 "    moveq  #0,%d0\n"
 "    rts\n"
 "2:  addq.l #1,44(%a0)\n"
+"sh_draw:\n"                           /* a1 the entry, a0 its context */
 "    move.w %d2,%a4\n"                 /* xo = x + crx */
 "    add.w  28(%a0),%a4\n"
 "    moveq  #0,%d1\n"                  /* v = remap[colour8] & 15 */
@@ -2009,6 +1950,18 @@ __asm__(
 "    bsr    sp_go\n"
 "sh_done:\n"
 "    moveq  #1,%d0\n"
+"    rts\n"
+/* segFill(e, c, colour8): an entry that is in no cache, drawn as a hit
+ * is (ST_drawPolygonFast), its points already where they are drawn */
+"_segFill:\n"
+"    movem.l %d2-%d7/%a2-%a6,-(%sp)\n"
+"    move.l 48(%sp),%a1\n"
+"    move.l 52(%sp),%a0\n"
+"    move.l 56(%sp),%d4\n"
+"    moveq  #0,%d2\n"
+"    moveq  #0,%d3\n"
+"    bsr    sh_draw\n"
+"    movem.l (%sp)+,%d2-%d7/%a2-%a6\n"
 "    rts\n"
 /* segWalk(w): op_drawShape's primitive loop over a shape (SegWalk,
  * video_st.h; offsets data 0, vot 4, vdt 8, count 12, x 14, y 16,
@@ -2131,9 +2084,9 @@ __asm__(
 "    movem.l (%sp)+,%d2/%d6/%a2\n"
 "    rts\n"
 "\n"
-/* One end group, planes p0..p3 and priority mode pm: d2 = m:m,
- * d3 = ~m:~m; the group pointer (a0, or a1 for the page cores) and
- * the priority pointer advance past the group. */
+/* One end group, planes p0..p3: d2 = m:m, d3 = ~m:~m; the group
+ * pointer (a bake's a0, a page's a1) advances past it, and with pm the
+ * priority pointer (a1), its coverage marked. */
 ".macro RS_END p0,p1,p2,p3,pm,dst\n"
 "    .if \\p0+\\p1==2\n"
 "    or.l   %d2,(\\dst)+\n"
@@ -2157,65 +2110,55 @@ __asm__(
 "    and.w  %d3,(\\dst)+\n"
 "    or.w   %d2,(\\dst)+\n"
 "    .endif\n"
-"    .if \\pm==1\n"
+"    .if \\pm\n"
 "    or.w   %d2,(%a1)+\n"
-"    .elseif \\pm==0\n"
-"    and.w  %d3,(%a1)+\n"
 "    .endif\n"
 ".endm\n"
-/* A row variant: the right-end-only entry sits 20 bytes before the
- * main one (padded), so the header reaches both from one pointer.
- * The full-group run is entered part way through, d7 groups from
- * its end: 6 bytes of code per group with a priority word, 4
- * without. Each mode's tail returns to its own core. */
-".macro RS_ROW pre,p0,p1,p2,p3,pm,dst,skip\n"
-"\\pre\\()_t\\p0\\p1\\p2\\p3\\pm:\n"
+/* A bake's row variant: the right-end-only entry sits 20 bytes before
+ * the main one (padded), so the header reaches both from one pointer.
+ * The full-group run is entered part way through, d7 groups from its
+ * end: 6 bytes of code a group. */
+".macro SB_ROW p0,p1,p2,p3\n"
+"sb_t\\p0\\p1\\p2\\p3:\n"
 "    move.l %d4,%d2\n"
 "    move.l %d4,%d3\n"
 "    not.l  %d3\n"
-"    RS_END \\p0,\\p1,\\p2,\\p3,\\pm,\\dst\n"
-"    bra    \\skip\n"
-"    .space 20-(.-\\pre\\()_t\\p0\\p1\\p2\\p3\\pm)\n"
-"\\pre\\()_v\\p0\\p1\\p2\\p3\\pm:\n"
-"    RS_END \\p0,\\p1,\\p2,\\p3,\\pm,\\dst\n"
+"    RS_END \\p0,\\p1,\\p2,\\p3,1,%a0\n"
+"    bra    sp1_skip\n"
+"    .space 20-(.-sb_t\\p0\\p1\\p2\\p3)\n"
+"sb_v\\p0\\p1\\p2\\p3:\n"
+"    RS_END \\p0,\\p1,\\p2,\\p3,1,%a0\n"
 "    add.w  %d7,%d7\n"
-"    .if \\pm>=2\n"
-"    add.w  %d7,%d7\n"
-"    .else\n"
 "    move.w %d7,%d3\n"
 "    add.w  %d7,%d7\n"
 "    add.w  %d3,%d7\n"
-"    .endif\n"
 "    neg.w  %d7\n"
-"    jmp    rs_e\\@(%pc,%d7.w)\n"
+"    jmp    sb_e\\@(%pc,%d7.w)\n"
 "    .rept 16\n"
-"    move.l %d0,(\\dst)+\n"
-"    move.l %d1,(\\dst)+\n"
-"    .if \\pm<2\n"
+"    move.l %d0,(%a0)+\n"
+"    move.l %d1,(%a0)+\n"
 "    move.w %d5,(%a1)+\n"
-"    .endif\n"
 "    .endr\n"
-"rs_e\\@:\n"
-"    bra    \\pre\\()_t\\p0\\p1\\p2\\p3\\pm\n"
+"sb_e\\@:\n"
+"    bra    sb_t\\p0\\p1\\p2\\p3\n"
 ".endm\n"
-/* A span core's page variant (see sp_go): as RS_ROW's mode 2, but the
- * right end follows the run rather than being branched to, and each
- * tail steps the row and loops back to the header in a6 itself - two
- * branches a row fewer. The right-end-only entry is 26 bytes before
+/* A page's (see sp_go): no priority plane, the right end follows the
+ * run rather than being branched to, and each tail steps the row and
+ * loops back to the header in a6 itself - two branches a row fewer. The right-end-only entry is 26 bytes before
  * the main one. */
 ".macro SP_ROW p0,p1,p2,p3\n"
 "sp_t\\p0\\p1\\p2\\p3:\n"
 "    move.l %d4,%d2\n"
 "    move.l %d4,%d3\n"
 "    not.l  %d3\n"
-"    RS_END \\p0,\\p1,\\p2,\\p3,2,%a1\n"
+"    RS_END \\p0,\\p1,\\p2,\\p3,0,%a1\n"
 "    lea    128(%a5),%a5\n"
 "    dbra   %d5,1f\n"
 "    rts\n"
 "1:  jmp    (%a6)\n"
 "    .space 26-(.-sp_t\\p0\\p1\\p2\\p3)\n"
 "sp_v\\p0\\p1\\p2\\p3:\n"
-"    RS_END \\p0,\\p1,\\p2,\\p3,2,%a1\n"
+"    RS_END \\p0,\\p1,\\p2,\\p3,0,%a1\n"
 "    add.w  %d7,%d7\n"
 "    add.w  %d7,%d7\n"
 "    neg.w  %d7\n"
@@ -2228,7 +2171,7 @@ __asm__(
 "    move.l %d4,%d2\n"
 "    move.l %d4,%d3\n"
 "    not.l  %d3\n"
-"    RS_END \\p0,\\p1,\\p2,\\p3,2,%a1\n"
+"    RS_END \\p0,\\p1,\\p2,\\p3,0,%a1\n"
 "    lea    128(%a5),%a5\n"
 "    dbra   %d5,1f\n"
 "    rts\n"
@@ -2237,18 +2180,14 @@ __asm__(
 ".macro SP_TAB p0,p1,p2,p3\n"
 "    .word sp_v\\p0\\p1\\p2\\p3-sp_mtab\n"
 ".endm\n"
-".macro RS_TAB pre,base,p0,p1,p2,p3,pm\n"
-"    .word \\pre\\()_v\\p0\\p1\\p2\\p3\\pm-\\base\n"
+".macro SB_TAB p0,p1,p2,p3\n"
+"    .word sb_v\\p0\\p1\\p2\\p3-sp1_mtab\n"
 ".endm\n"
 ".irp p3,0,1\n"
 ".irp p2,0,1\n"
 ".irp p1,0,1\n"
 ".irp p0,0,1\n"
-"    RS_ROW rs,\\p0,\\p1,\\p2,\\p3,0,%a0,rs_skip\n"
-"    RS_ROW rs,\\p0,\\p1,\\p2,\\p3,1,%a0,rs_skip\n"
-"    RS_ROW rs,\\p0,\\p1,\\p2,\\p3,2,%a1,rs2_skip\n"
-"    RS_ROW rs,\\p0,\\p1,\\p2,\\p3,3,%a1,rs3_skip\n"
-"    RS_ROW sb,\\p0,\\p1,\\p2,\\p3,1,%a0,sp1_skip\n"
+"    SB_ROW \\p0,\\p1,\\p2,\\p3\n"
 "    SP_ROW \\p0,\\p1,\\p2,\\p3\n"
 ".endr\n"
 ".endr\n"
@@ -2257,18 +2196,6 @@ __asm__(
 /* entry offsets by fn, and the end masks as m:m longs; both are
  * offsets from their own label, nothing to relocate */
 "    .even\n"
-"rs_mtab:\n"
-".irp pm,0,1,2,3\n"
-".irp p3,0,1\n"
-".irp p2,0,1\n"
-".irp p1,0,1\n"
-".irp p0,0,1\n"
-"    RS_TAB rs,rs_mtab,\\p0,\\p1,\\p2,\\p3,\\pm\n"
-".endr\n"
-".endr\n"
-".endr\n"
-".endr\n"
-".endr\n"
 "sp_mtab:\n"                         /* the span cores' (sp_go) */
 ".irp p3,0,1\n"
 ".irp p2,0,1\n"
@@ -2284,7 +2211,7 @@ __asm__(
 ".irp p2,0,1\n"
 ".irp p1,0,1\n"
 ".irp p0,0,1\n"
-"    RS_TAB sb,sp1_mtab,\\p0,\\p1,\\p2,\\p3,1\n"
+"    SB_TAB \\p0,\\p1,\\p2,\\p3\n"
 ".endr\n"
 ".endr\n"
 ".endr\n"
@@ -2325,80 +2252,15 @@ __asm__(
 "    .long 0xFFFFFFFF\n"
 );
 
-// (dx << 16) / dy without __divsi3: dy is 1..255 on these shapes,
-// so dx * (65536/dy) as a hardware 16x16 multiply is exact to under
-// 0.005 pixel per row - and every edge change reloads the exact
-// vertex, so error cannot accumulate across edges.
-static uint16_t g_recip16[256];
-
-static void initRecip16() {
-	if (g_recip16[3] == 0) {
-		for (int dy = 3; dy < 256; ++dy) {
-			g_recip16[dy] = (uint16_t)(65536 / dy);
-		}
-	}
-}
-
-// dy of 1 and 2 are shifts, so the reciprocals stay under 0x8000 and
-// both factors are signed 16-bit: gcc then emits one muls.w instead
-// of calling __mulsi3, which was most of an edge's cost.
-static inline int32_t edgeStep(int dx, int dy) {
-	if (dy >= 256) {                        // taller than any shape row
-		return ((int32_t)dx << 16) / dy;    // rare: keep it exact
-	}
-	if (dy <= 2) {
-		return (int32_t)dx << (17 - dy);
-	}
-	return (int32_t)(int16_t)dx * (int32_t)(int16_t)g_recip16[dy];
-}
-
-struct RasterState {
-	int32_t fa, sa, fb, sb;      // edge x in 16.16, clip origin included
-	uint16_t *row;
-	uint16_t *prow;
-	unsigned long f01, f23, pv;
-	unsigned long lim;           // xlo << 16 | xhi (inclusive, in layer x)
-	unsigned long fn;            // colour nibble | prio mode << 4
-};
-
-// Priority mode for rasterSeg's fn: 0 clears the plane, 1 sets it,
-// 2 skips it, 3 skips it for a shape whose x range lies inside the
-// clip (the row header then skips the clamp). Cutscene pages skip:
-// nothing reads their plane and the room rebake after the scene
-// rewrites it, so the word per group was a fifth of the fill for
-// nothing.
 static bool g_shpBaking;   // see ST_shpBakeBegin
-
-static inline unsigned long prioMode(uint8_t colour8, bool xInside) {
-	if (g_shpBaking) {
-		return 1;                 // coverage, for the sprite's mask
-	}
-	if (ST_cutscenePalMode()) {
-		return xInside ? 3 : 2;
-	}
-	return (colour8 & 0x80) ? 1 : 0;
-}
-
-// rasterSeg's state plus the vertex walk for polyWalk (offsets are
-// what the asm expects; it reads the low word of each long)
-struct PolyState : RasterState {
-	const Point *pts;
-	long n, imax;
-	long ia, ib;                 // chain positions
-	long ya, yb;                 // y where each chain's edge ends
-	long y, ylast;
-	long crx;
-	const uint16_t *recip;
-	uint8_t *rec;                // record mode: where the next row's span goes
-};
 
 SegCtx g_segCtx;
 // the asm addresses these fields by number: the sizes pin the layout
 typedef char SegCtxLayout[(sizeof(SegCtx) == 52 && __builtin_offsetof(SegCtx, bake) == 48) ? 1 : -1];
 typedef char SegWalkLayout[(sizeof(SegWalk) == 30 && __builtin_offsetof(SegWalk, verts) == 20) ? 1 : -1];
 
-extern "C" void rasterSeg(RasterState *st, long count);
-extern "C" void polyWalk(PolyState *st);
+extern "C" long polySpans(const Point *pts, long n, long imin, int16_t *out);
+extern "C" void segFill(const SegEntry *e, SegCtx *c, long colour8);
 extern "C" void shpBlit(const void *data, uint8_t *dst, long rows);
 
 extern "C" void fillRowAsm(uint16_t *row, uint16_t *prow, long x, long x1,
@@ -2558,18 +2420,6 @@ void ST_fillArea(uint8_t *layer, const int16_t *pts, int crx, int cry,
 	pageTouch(layer, xMin, xMax + 1, yFirst, y);
 }
 
-// Fast scan conversion for the cutscene polygons. The upstream
-// converter is exact but general: its state machine, per-edge
-// divides and per-scanline clamps measured ~19k cycles for an
-// average 8-scanline polygon - more than the fills it feeds. This
-// walker handles the common case (opaque, 3+ points, not flat):
-// two edge chains stepped in 16.16 fixed point from the top vertex,
-// one divide per edge, rows filled directly through the pointer
-// core with no intermediate run list. Alpha/shadow polygons, lines
-// and flat polygons stay on the reference path (they are rare and
-// their semantics are fiddly). Edges can differ from the reference
-// by a pixel - invisible in motion, and the trade is the reason
-// scenes hold their scripted pace.
 // fill words per colour nibble: a plane pair as 0xFFFF/0 halves
 #define FILL2(v, a, b) ((((v) & (a)) ? 0xFFFF0000ul : 0ul) | (((v) & (b)) ? 0xFFFFul : 0ul))
 #define FILL01(v) FILL2(v, 1, 2)
@@ -2586,143 +2436,157 @@ static const unsigned long kFill23[16] = {
 #undef FILL01
 #undef FILL23
 
-// One pixel of colour nibble v at (x, y): the far end of a line.
-// fillRow's group machinery cost a thousand cycles for it.
-static inline void plotV(uint8_t *layer, int x, int y, uint8_t v, unsigned long pm) {
-	uint16_t *p = (uint16_t *)(layer + y * kSTRowBytes + ((x >> 4) << 3));
-	const uint16_t bit = 0x8000 >> (x & 15);
-	if (v & 1) p[0] |= bit; else p[0] &= ~bit;
-	if (v & 2) p[1] |= bit; else p[1] &= ~bit;
-	if (v & 4) p[2] |= bit; else p[2] &= ~bit;
-	if (v & 8) p[3] |= bit; else p[3] &= ~bit;
-	if (pm < 2) {
-		uint16_t *q = (uint16_t *)(layer + kSTPlaneBytes + y * kSTPrioRowBytes + ((x >> 4) << 1));
-		if (pm) *q |= bit; else *q &= ~bit;
-	}
-}
-
-static bool deepPolygon(uint8_t *layer, const Point *pts, int n, uint8_t colour8, int crx, int cry, int xmaxv, int crh,
-	int imin, int imax, int xlo, int xhi, int ytop, int ybot);
-
-bool ST_drawPolygonFast(uint8_t *layer, const void *ptsv, int n,
-		uint8_t colour8, int crx, int cry, int crw, int crh) {
-	const Point *pts = (const Point *)ptsv;
-	if (n < 2) {
-		return false;
-	}
-	initRecip16();
-	// vertex scan: the extremes in registers, not re-read through
-	// pts[imin] each turn (gcc 4.6 made a meal of that)
-	int imin = 0, imax = 0;
-	int16_t xlo = pts[0].x, xhi = xlo;
-	int16_t ytop = pts[0].y, ybot = ytop;
-	{
-		const Point *p = pts + 1;
-		for (int i = 1; i < n; ++i, ++p) {
-			const int16_t x = p->x, y = p->y;
-			if (y < ytop) { ytop = y; imin = i; }
-			if (y > ybot) { ybot = y; imax = i; }
-			if (x < xlo) xlo = x;
-			if (x > xhi) xhi = x;
-		}
-	}
+// The page, clip and colour table a fill draws with
+static inline void segContext(SegCtx *c, uint8_t *layer, int crx, int cry, int crw, int crh) {
 	const int xmaxv = (crw < kSTLayerW - crx ? crw : kSTLayerW - crx) - 1;
-	// the vertex box, clipped, bounds every pixel written below
-	pageTouch(layer, crx + (xlo < 1 ? 0 : xlo - 1), crx + (xhi >= xmaxv ? xmaxv : xhi + 1) + 1,
-		cry + (ytop < 0 ? 0 : ytop), cry + (ybot > crh - 1 ? crh - 1 : ybot) + 1);
-	if (g_deepDraw) {
-		return deepPolygon(layer, pts, n, colour8, crx, cry, xmaxv, crh, imin, imax, xlo, xhi, ytop, ybot);
-	}
-	if (ytop == ybot) {
-		// flat: one row across the x extent
-		const int sy = cry + ytop;
-		if ((unsigned)sy >= (unsigned)kSTLayerH
-		    || (unsigned)ytop >= (unsigned)crh) {
-			return true;
-		}
-		if (xlo < 0) xlo = 0;
-		if (xhi > xmaxv) xhi = xmaxv;
-		if (xlo > xhi) {
-			return true;
-		}
-		ST_hspanV(layer, crx + xlo, crx + xhi, sy, ST_getRemap()[colour8],
-			(colour8 & 0x80) != 0);
-		return true;
-	}
-
 	int ylast = crh - 1;
 	if (ylast > kSTLayerH - 1 - cry) {
 		ylast = kSTLayerH - 1 - cry;
 	}
-	const uint8_t v = ST_getRemap()[colour8] & 15;
-	const unsigned long pm = prioMode(colour8, xlo >= 0 && xhi <= xmaxv);
-	PolyState st;
-	st.f01 = kFill01[v];
-	st.f23 = kFill23[v];
-	st.pv = (colour8 & 0x80) ? 0xFFFFul : 0ul;
-	st.lim = ((unsigned long)crx << 16) | (unsigned)(crx + xmaxv);
-	st.fn = v | (pm << 4);
-	st.fa = (int32_t)(pts[imin].x + crx) << 16;
+	c->layer = layer;
+	c->remap = ST_getRemap();
+	c->lim = ((unsigned long)crx << 16) | (unsigned)(crx + xmaxv);
+	c->crx = crx;
+	c->cry = cry;
+	c->xmaxv = xmaxv;
+	c->ylast = ylast;
+}
 
-	if (n == 2) {
-		// A line, drawn as a one-row-step-wide trapezoid: each row
-		// fills the horizontal run the line crosses, like a solid
-		// Bresenham. Mid-line rows span [f, f+step]; the final row
-		// lands exactly on the far endpoint.
-		const int dy = ybot - ytop;
-		st.sa = st.sb = edgeStep(pts[imax].x - pts[imin].x, dy);
-		st.fb = st.fa + st.sa;
-		int y = ytop;
-		int count = dy;                    // rows ytop..ybot-1
-		if (y < 0) {
-			const int skip = (-y < count) ? -y : count;
-			st.fa += st.sa * skip;
-			st.fb += st.sb * skip;
-			y += skip;
-			count -= skip;
-		}
-		if (y + count - 1 > ylast) {
-			count = ylast - y + 1;
-		}
-		if (count > 0) {
-			st.row = (uint16_t *)(layer + (cry + y) * kSTRowBytes);
-			st.prow = (uint16_t *)(layer + kSTPlaneBytes + (cry + y) * kSTPrioRowBytes);
-			rasterSeg(&st, count);
-		}
-		if (ybot >= 0 && ybot <= ylast) {
-			const int xe = pts[imax].x;
-			if (xe >= 0 && xe <= xmaxv) {
-				plotV(layer, crx + xe, cry + ybot, v, pm);
+// A polygon's points' extent, and the first of its highest ones
+struct PolyBox {
+	int imin;
+	int16_t xlo, xhi, ytop, ybot;
+};
+
+static inline void polyBox(PolyBox *b, const Point *pts, int n) {
+	int imin = 0;
+	int16_t xlo = pts[0].x, xhi = xlo;
+	int16_t ytop = pts[0].y, ybot = ytop;
+	const Point *p = pts + 1;
+	for (int i = 1; i < n; ++i, ++p) {
+		const int16_t x = p->x, y = p->y;
+		if (y < ytop) { ytop = y; imin = i; }
+		if (y > ybot) { ybot = y; }
+		if (x < xlo) xlo = x;
+		if (x > xhi) xhi = x;
+	}
+	b->imin = imin;
+	b->xlo = xlo;
+	b->xhi = xhi;
+	b->ytop = ytop;
+	b->ybot = ybot;
+}
+
+// A line's rows: the pixels Graphics::drawLine plots, from the higher
+// end down
+static int lineSpans(const Point *pts, int16_t *span) {
+	int x = pts[0].x;
+	int dx = pts[1].x - x, dy = pts[1].y - pts[0].y;
+	const int sx = dx < 0 ? -1 : 1;
+	if (dx < 0) dx = -dx;
+	int step = 2;
+	if (dy < 0) {
+		dy = -dy;
+		span += dy * 2;
+		step = -2;
+	}
+	const int rows = dy + 1;
+	if (dx < dy) {
+		int oct = dx * 2 - dy;
+		for (int i = rows; i > 0; --i, span += step) {
+			span[0] = span[1] = x;
+			if (oct >= 0) {
+				x += sx;
+				oct -= dy * 2;
 			}
+			oct += dx * 2;
 		}
+	} else {
+		int oct = dy * 2 - dx, from = x;
+		for (int i = dx; i >= 0; --i) {
+			if (i == 0 || oct >= 0) {        // the row's last pixel
+				span[0] = sx < 0 ? x : from;
+				span[1] = sx < 0 ? from : x;
+				span += step;
+				from = x + sx;
+				oct -= dx * 2;
+			}
+			x += sx;
+			oct += dy * 2;
+		}
+	}
+	return rows;
+}
+
+// A polygon as an entry's rows, the ones Graphics::drawPolygonRef would
+// fill: a flat one, a line, or polySpans' work. One with a row that may
+// be empty is given an xlo off the clip's left side wherever it is
+// drawn, as only the clamped fill can take that row.
+enum { kSegGapXlo = -0x2000 };
+
+static inline void __attribute__((always_inline)) segSpans(SegEntry *e, const Point *pts, int n, const PolyBox &b) {
+	int16_t *span = (int16_t *)(e + 1);
+	long rows = 1;
+	e->ytop = b.ytop;
+	e->xlo = b.xlo;
+	e->xhi = b.xhi;
+	if (b.ytop == b.ybot) {
+		span[0] = b.xlo;
+		span[1] = b.xhi;
+	} else if (n == 2) {
+		rows = lineSpans(pts, span);
+	} else {
+		rows = polySpans(pts, n, b.imin, span);
+		if (rows & 0x10000) {
+			e->xlo = kSegGapXlo;
+		}
+	}
+	e->rows = (int16_t)rows;
+}
+
+// The cutscene polygons the cache does not take, scaled or rotated from
+// frame to frame: the same rows, drawn once. Until December 2026 this was
+// a walker of its own that took each edge where it crossed the row, and
+// its edges could be a pixel from upstream's; see polySpans. False: the
+// caller's converter draws it (a shadow never comes here).
+bool ST_drawPolygonFast(uint8_t *layer, const void *ptsv, int n,
+		uint8_t colour8, int crx, int cry, int crw, int crh) {
+	enum { kRows = 1024 };             // 4K of a 64K stack
+	const Point *pts = (const Point *)ptsv;
+	if (n < 2 || !ST_cutscenePalMode()) {
+		return false;
+	}
+	PolyBox b;
+	polyBox(&b, pts, n);
+	if (b.ybot - b.ytop >= kRows) {
+		return false;
+	}
+	static SegCtx c;
+	segContext(&c, layer, crx, cry, crw, crh);
+	c.fill01 = kFill01;
+	c.fill23 = kFill23;
+	c.bake = g_shpBaking;              // coverage, for a shape sprite's mask
+	c.pv = 0xFFFFul;
+	const int first = b.ytop < 0 ? 0 : b.ytop;
+	const int last = b.ybot > c.ylast ? c.ylast : b.ybot;
+	if (first > last || b.xhi < 0 || b.xlo > c.xmaxv) {
 		return true;
 	}
-
-	if (ylast > ybot) {
-		ylast = ybot;
+	// the points' box, clipped, bounds every pixel written below
+	pageTouch(layer, crx + (b.xlo < 1 ? 0 : b.xlo - 1), crx + (b.xhi >= c.xmaxv ? c.xmaxv : b.xhi + 1) + 1,
+		cry + first, cry + last + 1);
+	uint32_t buf[sizeof(SegEntry) / 4 + kRows];
+	SegEntry *e = (SegEntry *)buf;
+	segSpans(e, pts, n, b);
+	if (g_deepDraw) {
+		const int rows = (last < b.ytop + e->rows ? last + 1 : b.ytop + e->rows) - first;
+		if (rows > 0) {
+			deepSpans(layer, (const int16_t *)(e + 1) + (first - b.ytop) * 2, rows, crx, cry + first,
+				crx, crx + c.xmaxv, b.xlo < 0 || b.xhi > c.xmaxv, c.remap[colour8]);
+		}
+	} else {
+		segFill(e, &c, colour8);
 	}
-	if (ytop > ylast) {
-		return true;                  // fully below the clip
-	}
-
-	// chain a walks backwards through the vertex list, chain b
-	// forwards; both start at the top vertex. polyWalk steps the
-	// edges and fills the rows between them.
-	st.fb = st.fa;
-	st.sa = st.sb = 0;
-	st.row = (uint16_t *)(layer + (cry + ytop) * kSTRowBytes);
-	st.prow = (uint16_t *)(layer + kSTPlaneBytes + (cry + ytop) * kSTPrioRowBytes);
-	st.pts = pts;
-	st.n = n;
-	st.imax = imax;
-	st.ia = st.ib = imin;
-	st.ya = st.yb = ytop;
-	st.y = ytop;
-	st.ylast = ylast;
-	st.crx = crx;
-	st.recip = g_recip16;
-	st.rec = 0;
-	polyWalk(&st);
 	return true;
 }
 
@@ -2732,14 +2596,11 @@ bool ST_drawPolygonFast(uint8_t *layer, const void *ptsv, int n,
  * draw had been drawn before in the same scene, 93% through the
  * intro's camera moves - and for a whole-pixel move the walk is the
  * same one, shifted: the edges carry the vertices' integer x and only
- * differences in y. So the first draw records the walk, relative to
- * the shape's origin and with no clipping, as the span of each row
- * polyWalk fills, and every later draw hands those straight to the
- * span cores (sp_go) - from op_drawShape's loop, lookup to last row
- * in segHit, because the C route's per-polygon setup cost as much as
- * the parse and walk it replaced. Output is the same pixels, because
- * the same walker produced the spans (checked against the uncached
- * draw over every level's opening scene and the credits). Measured,
+ * differences in y. So the first draw keeps the rows (polySpans),
+ * relative to the shape's origin and with no clipping, and every draw
+ * hands those straight to the span cores (sp_go) - from op_drawShape's
+ * loop, lookup to last row in segHit, because the C route's per-polygon
+ * setup cost as much as the parse and walk it replaced. Measured,
  * cycle-exact: a fifth to a quarter less cutscene work on every
  * machine - the intro 34.7s -> 26.4s on an STE, 20.8s -> 15.8s on a
  * Mega STE, level 1's opening 9.6s -> 7.5s. Spans rather than the
@@ -2793,7 +2654,6 @@ static void cutFree(uint8_t **p) {
 }
 
 static uint32_t g_segMisses;
-static Point g_segPts[256];
 
 typedef char SegEntryLayout[(sizeof(SegEntry) == 16) ? 1 : -1];
 
@@ -2843,18 +2703,7 @@ void ST_segCacheStats(uint32_t *hits, uint32_t *misses) {
 // of what they could have drawn.
 void ST_segShapeBegin(uint8_t *layer, int crx, int cry, int crw, int crh) {
 	SegCtx &c = g_segCtx;
-	const int xmaxv = (crw < kSTLayerW - crx ? crw : kSTLayerW - crx) - 1;
-	int ylast = crh - 1;
-	if (ylast > kSTLayerH - 1 - cry) {
-		ylast = kSTLayerH - 1 - cry;
-	}
-	c.layer = layer;
-	c.remap = ST_getRemap();
-	c.lim = ((unsigned long)crx << 16) | (unsigned)(crx + xmaxv);
-	c.crx = crx;
-	c.cry = cry;
-	c.xmaxv = xmaxv;
-	c.ylast = ylast;
+	segContext(&c, layer, crx, cry, crw, crh);
 	c.bxlo = c.by0 = 0x7FFF;
 	c.bxhi = c.by1 = -0x7FFF;
 }
@@ -3301,17 +3150,13 @@ static SegEntry *segAlloc(int rows) {
 	return (SegEntry *)(g_segArena + g_segUsed);
 }
 
-// File the entry segAlloc gave, its spans written, under its key
-static void segCommit(SegEntry *e, const void *key, int16_t ytop, int rows, int16_t xlo, int16_t xhi) {
+// File the entry segAlloc gave, its rows and extent written, under its key
+static void segCommit(SegEntry *e, const void *key) {
 	e->key = key;
-	e->ytop = ytop;
-	e->rows = rows;
-	e->xlo = xlo;
-	e->xhi = xhi;
 	SegEntry **b = &g_segCtx.hash[segBucket(key)];
 	e->next = *b;
 	*b = e;
-	g_segUsed += segBytes(rows);
+	g_segUsed += segBytes(e->rows);
 }
 
 // Draw an entry just filed with its origin at (x, y) in the clip rect,
@@ -3326,116 +3171,28 @@ static inline void segDrawNew(const void *key, int x, int y, uint8_t colour8) {
 	--g_segCtx.hits;
 }
 
-// A polygon's rows as spans from its points' origin (see segRecord):
-// flat, a line, or the walker's own pass. Inline: as a call it was 600
-// cycles more a new polygon on an ST.
-static inline void __attribute__((always_inline)) segSpans(int16_t *span, const Point *pts, int n, int imin, int imax, int xlo, int xhi, int ytop, int ybot) {
-	initRecip16();
-	if (ytop == ybot) {
-		span[0] = (int16_t)xlo;
-		span[1] = (int16_t)xhi;
-	} else if (n == 2) {
-		// as the line path: a trapezoid row per row down to the one
-		// above the far end, then the far end's pixel
-		const int dy = ybot - ytop;
-		const int32_t step = edgeStep(pts[imax].x - pts[imin].x, dy);
-		int32_t fa = (int32_t)pts[imin].x << 16, fb = fa + step;
-		for (int r = 0; r < dy; ++r) {
-			const int16_t a = (int16_t)(fa >> 16), b = (int16_t)(fb >> 16);
-			*span++ = a < b ? a : b;
-			*span++ = a < b ? b : a;
-			fa += step;
-			fb += step;
-		}
-		span[0] = span[1] = pts[imax].x;
-	} else {
-		// the walker's own pass, from row 0 so nothing is above its
-		// clip, filling nothing
-		for (int i = 0; i < n; ++i) {
-			g_segPts[i].x = pts[i].x;
-			g_segPts[i].y = pts[i].y - ytop;
-		}
-		// what the walk reads, set one by one: a memset of the state
-		// was a 740-cycle library call on every new polygon
-		PolyState st;
-		st.fa = st.fb = (int32_t)pts[imin].x << 16;
-		st.sa = st.sb = 0;
-		st.row = st.prow = 0;
-		st.f01 = st.f23 = st.pv = st.lim = 0;
-		st.fn = 2 << 4;
-		st.ya = st.yb = st.y = 0;
-		st.crx = 0;
-		st.pts = g_segPts;
-		st.n = n;
-		st.imax = imax;
-		st.ia = st.ib = imin;
-		st.ylast = ybot - ytop;
-		st.recip = g_recip16;
-		st.rec = (uint8_t *)span;
-		polyWalk(&st);
-	}
-}
-
-// ST_drawPolygonFast on a TT or a Falcon: the polygon's spans, then the
-// one core that fills planes and bank together (deepSpans)
-static bool deepPolygon(uint8_t *layer, const Point *pts, int n, uint8_t colour8, int crx, int cry, int xmaxv, int crh,
-		int imin, int imax, int xlo, int xhi, int ytop, int ybot) {
-	enum { kRows = 1024 };
-	int16_t spans[kRows * 2];          // 4K of a 64K stack
-	if (n > (int)(sizeof(g_segPts) / sizeof(g_segPts[0])) || ybot - ytop >= kRows) {
+// Record a polygon given relative to its shape's origin; false when it
+// cannot fit
+static bool segRecord(const void *key, const Point *pts, int n) {
+	if (n < 2) {
 		return false;
 	}
-	int last = crh - 1;
-	if (last > kSTLayerH - 1 - cry) {
-		last = kSTLayerH - 1 - cry;
-	}
-	if (last > ybot) {
-		last = ybot;
-	}
-	const int first = ytop < 0 ? 0 : ytop;
-	if (first > last || xhi < 0 || xlo > xmaxv) {
-		return true;
-	}
-	segSpans(spans, pts, n, imin, imax, xlo, xhi, ytop, ybot);
-	deepSpans(layer, spans + (first - ytop) * 2, last - first + 1, crx, cry + first, crx, crx + xmaxv,
-		xlo < 0 || xhi > xmaxv, ST_getRemap()[colour8]);
-	return true;
-}
-
-// Record a polygon given relative to its shape's origin; the three
-// kinds ST_drawPolygonFast draws, the same way. Null when it is not
-// one of them, or cannot fit.
-static const void *segRecord(const void *key, const void *ptsv, int n) {
-	const Point *pts = (const Point *)ptsv;
-	if (n < 2 || n > (int)(sizeof(g_segPts) / sizeof(g_segPts[0]))) {
-		return 0;
-	}
-	int imin = 0, imax = 0;
-	int16_t xlo = pts[0].x, xhi = xlo;
-	int16_t ytop = pts[0].y, ybot = ytop;
-	for (int i = 1; i < n; ++i) {
-		const int16_t x = pts[i].x, y = pts[i].y;
-		if (y < ytop) { ytop = y; imin = i; }
-		if (y > ybot) { ybot = y; imax = i; }
-		if (x < xlo) xlo = x;
-		if (x > xhi) xhi = x;
-	}
-	// a span per row
-	const int rows = ybot - ytop + 1;
-	SegEntry *e = segAlloc(rows);
+	PolyBox b;
+	polyBox(&b, pts, n);
+	SegEntry *e = segAlloc(b.ybot - b.ytop + 1);
 	if (!e) {
-		return 0;
+		return false;
 	}
-	segSpans((int16_t *)(e + 1), pts, n, imin, imax, xlo, xhi, ytop, ybot);
-	segCommit(e, key, ytop, rows, xlo, xhi);
-	return e;
+	segSpans(e, pts, n, b);
+	segCommit(e, key);
+	return true;
 }
 
 // A polygon new to the cache, relative to its shape's origin: kept, and
 // drawn as every later sighting will be (segDrawNew). The C route it
 // replaced set up a replay of its own, 2.5K cycles a new polygon.
 bool ST_segRecordDraw(const void *key, const void *pts, int n, int x, int y, uint8_t colour8) {
-	if (!segRecord(key, pts, n)) {
+	if (!segRecord(key, (const Point *)pts, n)) {
 		return false;
 	}
 	segDrawNew(key, x, y, colour8);
@@ -3461,26 +3218,13 @@ bool ST_segRecordSpans(const void *key, int ox, int oy, int rows, const int16_t 
 		if (a < xlo) xlo = a;
 		if (b > xhi) xhi = b;
 	}
-	segCommit(e, key, oy, rows, xlo, xhi);
+	e->ytop = oy;
+	e->rows = rows;
+	e->xlo = xlo;
+	e->xhi = xhi;
+	segCommit(e, key);
 	segDrawNew(key, x, y, colour8);
 	return true;
-}
-
-// Row fill with the colour already remapped: fillArea resolves the
-// polygon colour once instead of per span (a cutscene frame emits
-// hundreds of spans, and the remap fetch was pure overhead on each)
-void ST_hspanV(uint8_t *layer, int x1, int x2, int y, uint8_t v, bool setPrio) {
-	ST_prioTouched();
-	if (y < 0 || y >= kSTLayerH) {
-		return;
-	}
-	if (x1 < 0) x1 = 0;
-	if (x2 >= kSTLayerW) x2 = kSTLayerW - 1;
-	if (x1 > x2) {
-		return;
-	}
-	pageTouch(layer, x1, x2 + 1, y, y + 1);
-	fillRows(layer, x1, x2 - x1 + 1, y, 1, v, setPrio);
 }
 
 // The chunky code's cutscene "shadow" effect ORs the colour's slot
