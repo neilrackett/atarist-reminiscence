@@ -9,7 +9,9 @@
  * It is drawn once, in black, with a colour number of its own for each
  * part that comes or goes by itself. After that every step is colours
  * alone, set in the vertical blank: nothing is drawn while the game
- * loads, and no step can be caught half done by the beam.
+ * loads, and no step can be caught half done by the beam. ST High has no
+ * colours to do that with: there the parts themselves are drawn and rubbed
+ * out in the blank, all in white.
  *
  * Shorts and longs throughout, as an int is either with -mshort.
  */
@@ -21,7 +23,7 @@
 
 /* A digit is a square of that colour. The cursor is first under where the
  * n goes, then under the r, so it shares a square with each. */
-enum { LOGO_W = 17, LOGO_H = 5, SQUARE = 6 };
+enum { LOGO_W = 17, LOGO_H = 5, SQUARE = 6, LOGO_BELOW = -15 };
 
 static const char logo[LOGO_H][LOGO_W + 1] = {
 	"11111.44444......",
@@ -31,7 +33,8 @@ static const char logo[LOGO_H][LOGO_W + 1] = {
 	"23332.56666.77777"
 };
 
-/* the same with a digit a pixel, 95 rows below the middle of the screen */
+/* the same with a digit a pixel. BELOW is where the top row is, in rows
+ * below the middle of the screen. */
 enum { URL_W = 59, URL_H = 5, URL_BELOW = 95 };
 
 static const char url[URL_H][URL_W + 1] = {
@@ -52,6 +55,7 @@ enum {
 	CURSOR_2 = 1 << 5 | 1 << 6,
 	CURSOR_3 = 1 << 7,
 	URL = 1 << 8,
+	ALL = 0x1FE,
 	COLOURS = 9
 };
 
@@ -92,19 +96,32 @@ enum { LOOP = 7, STEPS = sizeof(steps) / sizeof(steps[0]) };
 static char *screen;               /* the page on show; 0, nothing to do */
 static long stride;                /* its bytes a row */
 static short width, height, planes;
+static short paper;                /* with 1 plane, the bit that is black */
 
 /* which colour registers it is shown in: more than one can be set */
 static volatile unsigned short *st, *tt;
 static volatile unsigned long *falcon;
 
-static short step;
+static short step, shown;          /* shown: what is lit on ST High's page */
 static unsigned long due;          /* when the next step is, by HZ_200 */
 static volatile char finishing, done, hooked;
 static void (*old_term)(void);     /* what ON_TERM was, while it is ours */
 
-/* The screen's size and layout from the display's registers; 0 if it has
- * fewer than 16 colours, or no palette. In supervisor mode, as are all
- * below that are called through Supexec or from the queue. */
+/* an ST's or a TT's */
+static short find_high(short zero_is_white)
+{
+	width = 640;
+	height = 400;
+	planes = 1;
+	stride = 80;
+	st = 0;
+	paper = zero_is_white;
+	return 1;
+}
+
+/* The screen's size and layout from the display's registers; 0 if it is
+ * one the logo can't be shown on. In supervisor mode, as are all below
+ * that are called through Supexec or from the queue. */
 static short find_screen(void)
 {
 	const unsigned long *c = COOKIES;
@@ -121,6 +138,7 @@ static short find_screen(void)
 	st = ST_COLOURS;
 	tt = 0;
 	falcon = 0;
+	paper = 0;
 
 	if (machine == 3) {
 		const unsigned short depth = WORD_AT(0xFFFF8266UL);
@@ -128,14 +146,20 @@ static short find_screen(void)
 
 		if (depth & 0x10)
 			planes = 8;
+		else if (depth & 0x400)                /* its ST High */
+			planes = 1;
 		else if (depth || (BYTE_AT(0xFFFF8260UL) & 3))
 			return 0;
 		/* in 16 colours it may be showing the ST's or its own */
 		falcon = FALCON_COLOURS;
-		if (planes == 8)
+		if (planes != 4)
 			st = 0;
+		if (planes == 1) {
+			paper = *falcon != 0;
+			falcon = 0;
+		}
 		stride = WORD_AT(0xFFFF8210UL) & 0x3FF;
-		width = (short)(planes == 8 ? stride * 2 : stride * 4);
+		width = (short)(stride << (planes == 8 ? 1 : planes == 4 ? 2 : 4));
 		stride = (stride + (WORD_AT(0xFFFF820EUL) & 0x1FF)) * 2;
 		height = (short)((WORD_AT(0xFFFF82AAUL) - WORD_AT(0xFFFF82A8UL)) >> 1);
 		if (lines & 1)                         /* each row twice */
@@ -150,6 +174,8 @@ static short find_screen(void)
 		switch ((mode >> 8) & 7) {
 		case 0:                                /* ST Low */
 			return 1;
+		case 2:                                /* ST High, in its last two */
+			return find_high(TT_COLOURS[TT_COLOURS[0] & 2 ? 255 : 254] != 0);
 		case 4:                                /* TT Medium, one of 16 banks */
 			width = 640;
 			tt = TT_COLOURS + (mode & 15) * 16;
@@ -166,16 +192,84 @@ static short find_screen(void)
 		st = 0;
 		return 1;
 	}
+	if ((BYTE_AT(0xFFFF8260UL) & 3) == 2)
+		return find_high(ST_COLOURS[0] & 1);
 	return (BYTE_AT(0xFFFF8260UL) & 3) == 0;
 }
 
-/* The colours of what is lit; the rest black. All nine every time, so that
+/* the whole page black */
+static void clear(void)
+{
+	long *p = (long *)screen;
+	const long black = -(long)paper;
+	long n;
+
+	for (n = height * stride / 4; n > 0; n--)
+		*p++ = black;
+}
+
+/* Those parts of a picture of w by h digits, each a square of `size`: in
+ * its own colour, or in ST High white if it is lit and black if not. */
+static void stamp(const char *art, short w, short h, short size, short below, short parts, short lit)
+{
+	/* it is as wide and as high on a screen of twice the pixels, which a
+	 * TT's 320 by 480 has one way only */
+	const short across = width >= 640 ? size * 2 : size;
+	const short scale = height >= 400 ? 2 : 1, down = size * scale;
+	const unsigned long square = ~0UL << (32 - across);
+	const long row = stride * down;
+	char *at = screen + stride * (short)(height / 2 + below * scale);
+	short i, k, line;
+
+	for (; h > 0; h--, art += w + 1, at += row) {
+		short x = (width - w * across) / 2;
+
+		for (i = 0; i < w; i++, x += across) {
+			const short part = art[i] == '.' ? 0 : art[i] - '0';
+			const unsigned long bits = square >> (x & 15);
+			short c = planes > 1 ? part : ((lit >> part) & 1) ^ paper;
+
+			if (!((parts >> part) & 1))
+				continue;
+			for (k = 0; k < planes; k++, c >>= 1) {
+				char *p = at + ((x >> 4) * planes + k) * 2;
+
+				for (line = 0; line < down; line++, p += stride) {
+					unsigned short *q = (unsigned short *)p;
+
+					if (c & 1) {
+						q[0] |= bits >> 16;
+						q[planes] |= bits;
+					} else {
+						q[0] &= ~(bits >> 16);
+						q[planes] &= ~bits;
+					}
+				}
+			}
+		}
+	}
+}
+
+static void draw(short parts, short lit)
+{
+	stamp(logo[0], LOGO_W, LOGO_H, SQUARE, LOGO_BELOW, parts, lit);
+	if (parts & URL)
+		stamp(url[0], URL_W, URL_H, 1, URL_BELOW, parts, lit);
+}
+
+/* What is lit in its colours; the rest black. All nine every time, so that
  * one the game's own library had still to set, staged for a blank, can't
  * stay. */
 static void show(short lit)
 {
 	short i;
 
+	if (planes == 1) {
+		if (lit != shown)
+			draw(lit ^ shown, lit);
+		shown = lit;
+		return;
+	}
 	for (i = 0; i < COLOURS; i++, lit >>= 1) {
 		const short on = lit & 1, dim = i == COLOURS - 1;
 
@@ -188,51 +282,7 @@ static void show(short lit)
 	}
 }
 
-/* every vertical blank, from TOS's queue */
-static void tick(void)
-{
-	while ((long)(HZ_200 - due) >= 0) {
-		if (++step == STEPS)
-			step = LOOP;
-		due += steps[step].ticks;
-	}
-	if (finishing && step >= LOOP)
-		done = 1;
-	show(done ? 0 : steps[step].lit);
-}
-
-static void clear(void)
-{
-	long *p = (long *)screen;
-	long n;
-
-	for (n = height * stride / 4; n > 0; n--)
-		*p++ = 0;
-}
-
-/* a picture of w by h digits at (x, y), each digit a box of bw by bh */
-static void stamp(const char *art, short w, short h, short x, short y, short bw, short bh)
-{
-	char *row = screen + y * stride;
-	short i, j, k, line;
-
-	for (j = 0; j < h; j++, art += w + 1)
-		for (line = 0; line < bh; line++, row += stride)
-			for (i = 0; i < w; i++) {
-				short colour = art[i] == '.' ? 0 : art[i] - '0';
-
-				for (k = 0; colour && k < bw; k++) {
-					const short px = x + i * bw + k;
-					unsigned short *p = (unsigned short *)row + (px >> 4) * planes;
-					short c = colour;
-
-					for (; c; c >>= 1, p++)
-						if (c & 1)
-							*p |= 0x8000U >> (px & 15);
-				}
-			}
-}
-
+static void tick(void);
 static void on_term(void);
 
 static void unhook(void)
@@ -260,10 +310,32 @@ static void on_term(void)
 		next();
 }
 
+/* Every vertical blank, from TOS's queue. A library that gives the machine
+ * back as the program ends puts back the ON_TERM of before, and then
+ * nothing would take this out of the queue: so once ON_TERM is not ours it
+ * goes by itself, and leaves the screen, which is not the game's now. */
+static void tick(void)
+{
+	if (ON_TERM != on_term) {
+		unhook();
+		screen = 0;
+		done = 1;
+		return;
+	}
+	while ((long)(HZ_200 - due) >= 0) {
+		if (++step == STEPS)
+			step = LOOP;
+		due += steps[step].ticks;
+	}
+	if (finishing && step >= LOOP)
+		done = 1;
+	show(done ? 0 : steps[step].lit);
+}
+
 static long start(void)
 {
 	const short rows = height;
-	short i, bw, bh;
+	short i;
 
 	if (!find_screen()) {
 		screen = 0;
@@ -271,22 +343,15 @@ static long start(void)
 	}
 	if (rows > height)
 		height = rows;
-	step = 0;
+	step = shown = 0;
 	due = HZ_200 + steps[0].ticks;     /* the drawing counts: 0.1s at 8MHz */
 	show(0);
 	clear();
-
-	/* the logo is as wide and as high on a screen of twice the pixels,
-	 * which a TT's 320 by 480 has one way only */
-	bw = width >= 640 ? 2 : 1;
-	bh = height >= 400 ? 2 : 1;
-	stamp(logo[0], LOGO_W, LOGO_H, (width - LOGO_W * SQUARE * bw) / 2,
-	      (height - LOGO_H * SQUARE * bh) / 2, SQUARE * bw, SQUARE * bh);
-	stamp(url[0], URL_W, URL_H, (width - URL_W * bw) / 2,
-	      height / 2 + URL_BELOW * bh, bw, bh);
+	if (planes > 1)
+		draw(ALL, 0);
 
 	finishing = done = 0;
-	if (!old_term) {
+	if (ON_TERM != on_term) {
 		old_term = ON_TERM;
 		ON_TERM = on_term;
 	}
@@ -301,7 +366,8 @@ static long start(void)
 static long finish(void)
 {
 	unhook();
-	clear();
+	if (screen)
+		clear();
 	return 0;
 }
 

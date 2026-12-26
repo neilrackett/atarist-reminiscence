@@ -17,16 +17,21 @@
  * and no details of the screen, which it finds from the hardware. The
  * logo plays from TOS's vertical blank queue, so it moves while the game
  * loads, and takes 1.5% of an 8MHz ST from that. If the program ends, or
- * crashes, before nr_logo_finish(), it unhooks itself.
+ * crashes, before nr_logo_finish(), it unhooks itself; it also stops, and
+ * leaves the screen as it is, once a library has given the machine back.
  *
  * What it asks of the game:
- * - a screen of 16 or 256 colours: ST Low, TT Low or Medium, or a
- *   Falcon's, in planes. In any other mode both calls do nothing;
+ * - a screen of 16 or 256 colours, ST Low, TT Low or Medium, or a
+ *   Falcon's, in planes; or ST High. In any other mode both calls do
+ *   nothing;
  * - nothing on that screen it wants to keep: the page on show is cleared
  *   by both calls. A game with several pages need do nothing about it;
- * - TOS's own vertical blank and 200Hz interrupts running in between;
+ * - TOS's own vertical blank and 200Hz interrupts running in between, and
+ *   the GEMDOS terminate vector ($408) left alone, as that is what it is
+ *   unhooked by;
  * - the colours set after nr_logo_finish(), not before it: it uses
- *   colours 0 to 8 and leaves them black.
+ *   colours 0 to 8 and leaves them black. In ST High it sets none, and
+ *   leaves a black page, whichever way round the game has the screen.
  */
 
 #ifndef NR_LOGO_H

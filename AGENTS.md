@@ -577,9 +577,9 @@ Measured and rejected, so not worth trying again as they were:
 Since December 2026 `FLASHBAK.TOS` is the game on every machine. On a TT
 or a Falcon it shows the Amiga's own colours, all 224 rows of the picture,
 on a 320x240 screen: "deep" in the source. Until then those machines had
-a program of their own ("Settled, parked and closed"). **Everything below
-was measured in Hatari: no real TT or Falcon has run it yet.** Neil has a
-TT to try it on, and no Falcon.
+a program of their own ("Settled, parked and closed"). Neil has tested it
+on a TT (December 2026) and has no Falcon to try it on. **Every number
+below was measured in Hatari.**
 
 **How it is put together:**
 - **One planar layer, two planes more.** Everything the game draws takes
