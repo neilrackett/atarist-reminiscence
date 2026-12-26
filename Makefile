@@ -12,6 +12,7 @@
 # original disk images).
 
 CXX    = m68k-atari-mint-g++
+CC     = m68k-atari-mint-gcc
 STRIP  = m68k-atari-mint-strip
 
 STDL     = stdl
@@ -40,7 +41,7 @@ SRCS = entry_atari.cpp collision.cpp cutscene.cpp file.cpp \
 	fs.cpp game.cpp graphics.cpp menu.cpp mixer.cpp \
 	piege.cpp \
 	protection.cpp resource.cpp sfx_player.cpp \
-	staticres.cpp splash_data.cpp unpack.cpp util.cpp video.cpp \
+	staticres.cpp unpack.cpp util.cpp video.cpp \
 	main_atari.cpp systemstub_atari.cpp systemstub_stdl.cpp st_palette.cpp video_st.cpp pagetrack.cpp st_stubs.cpp \
 	palette_st.cpp mod_player.cpp ym_sfx_st.cpp spritecache_st.cpp displaylist_st.cpp \
 	$(SRCS_DEEP)
@@ -50,7 +51,9 @@ SRCS = entry_atari.cpp collision.cpp cutscene.cpp file.cpp \
 # one's, and an ST must get its own.
 SRCS_DEEP = systemstub_deep.cpp deep_st.cpp
 
-OBJS = $(SRCS:%.cpp=build/%.o)
+# nr_logo.c, the start-up logo, is C with nothing of this game in it: other
+# games can have the same file.
+OBJS = build/nr_logo.o $(SRCS:%.cpp=build/%.o)
 DEPS = $(OBJS:.o=.d)
 
 TARGET = dist/FLASHBAK.TOS
@@ -112,6 +115,9 @@ FORCE:
 
 build/%.o: src/%.cpp | build
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
+
+build/%.o: src/%.c | build
+	$(CC) -O2 -fomit-frame-pointer -Wall -MMD -MP -c -o $@ $<
 
 build dist:
 	mkdir -p $@

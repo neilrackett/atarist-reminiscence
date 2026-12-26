@@ -35,6 +35,7 @@ or a Falcon" at the end). The port's own files:
 | `pagetrack.cpp`, `.h` | cutscene page tracking: the band of rows a scene draws in, and a box per page around what differs from the background, so copies and pushes move only that |
 | `spritecache_st.cpp` | gameplay sprites baked to planar once and kept in a RAM-sized ring |
 | `displaylist_st.cpp`, `.h` | a frame's draws written down, compared with the last frame's, only what changed redrawn |
+| `nr_logo.c`, `.h` | the start-up logo, typing itself in while the global sprites load (`ST_splash`): drawn once, then colours alone, from TOS's vertical blank queue. Made to be copied into other games as it is, so nothing of this one, or of STDL, goes in it |
 | `palette_st.cpp` | custom palettes (`PALETTE\`, `palette_custom=true`) |
 | `ym_sfx_st.cpp` | sound effects on the YM for an ST with no DMA sound |
 | `st_stubs.cpp` | empty stand-ins for the engine's other platforms, so their code is not linked |
@@ -275,11 +276,13 @@ from r30 itself. The replays' layer hash was the same rotate until
 December 2026; both are `ST_hashLongs` now, so the replays have a
 reference of their own for it, `refh`, made from the code before that
 change (`ref` is the old hash's). A character drawn a row low fails it.
-Break the code on purpose (draw a row low, flip a bit of a copy) and see
-the check fail before relying on it. The screen checks were tried that
-way: a push one row short, in cutscenes and in play, left every frame
-hash the same and failed both (301 of the intro's 353 pushes, 600 of
-l1r26's frames).
+A TT's and a Falcon's references were made again with the start-up logo:
+a replay's first frame is hashed with the colours put up before it,
+which were the old splash's. Break the code on purpose (draw a row low,
+flip a bit of a copy) and see the check fail before relying on it. The
+screen checks were tried that way: a push one row short, in cutscenes
+and in play, left every frame hash the same and failed both (301 of the
+intro's 353 pushes, 600 of l1r26's frames).
 
 **Profiling.** Load symbols made from `build/flashbak.elf`
 (`m68k-atari-mint-nm -n -C`, `::` turned into `__`, only `T`/`t`/`W`
